@@ -44,8 +44,8 @@
   header h1 { font-size: 1.35rem; letter-spacing: -.02em; display: flex; align-items: center; gap: 12px; }
   .brand { display: flex; align-items: center; gap: 9px; }
   .brand svg { display: block; }
-  .brand-name { font-size: .92rem; font-weight: 800; letter-spacing: .03em; color: #fff; white-space: nowrap; }
-  .brand-name small { display: block; font-size: .6rem; font-weight: 600; color: var(--accent-pale); letter-spacing: .18em; }
+  .brand-name { font-size: 1.05rem; font-weight: 800; letter-spacing: .1em; color: #fff; white-space: nowrap; }
+  .brand-name small { display: block; font-size: .58rem; font-weight: 600; color: var(--accent-pale); letter-spacing: .14em; }
   .brand-divider { width: 1px; height: 26px; background: var(--line); }
   .header-tools { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
   .tool-btn {
@@ -254,13 +254,21 @@
 
   <header>
     <h1>
-      <span class="brand" title="Hanwha Systems">
-        <svg viewBox="0 0 78 30" width="66" height="26" aria-hidden="true">
-          <circle cx="14" cy="15" r="10.5" fill="var(--accent)"/>
-          <circle cx="39" cy="15" r="8" fill="none" stroke="var(--accent)" stroke-width="5"/>
-          <path d="M 72 15 A 8 8 0 1 1 64 7" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+      <span class="brand" title="한화시스템 Hanwha Systems">
+        <svg viewBox="0 0 100 70" width="56" height="39" aria-hidden="true">
+          <defs>
+            <linearGradient id="hw-main" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#d63f0a"/>
+              <stop offset="1" stop-color="#f68b1f"/>
+            </linearGradient>
+          </defs>
+          <g fill="none">
+            <ellipse cx="61" cy="37" rx="25" ry="17" stroke="#ef9d63" stroke-width="5.5" opacity=".85" transform="rotate(-22 61 37)"/>
+            <ellipse cx="46" cy="47" rx="21" ry="14" stroke="#f4c096" stroke-width="5" opacity=".9" transform="rotate(-16 46 47)"/>
+            <ellipse cx="37" cy="28" rx="30" ry="20" stroke="url(#hw-main)" stroke-width="7" transform="rotate(-20 37 28)"/>
+          </g>
         </svg>
-        <span class="brand-name">Hanwha Systems<small>한화시스템</small></span>
+        <span class="brand-name">한화시스템<small>Hanwha Systems</small></span>
       </span>
       <span class="brand-divider"></span>
       교육 실습 타임워치
