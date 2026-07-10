@@ -12,8 +12,10 @@
     --line: #334155;
     --text: #e2e8f0;
     --muted: #94a3b8;
-    --accent: #3b82f6;
-    --accent-soft: rgba(59, 130, 246, .18);
+    --accent: #f37321;      /* Hanwha Orange */
+    --accent-light: #fb923c;
+    --accent-pale: #fdba74;
+    --accent-soft: rgba(243, 115, 33, .18);
     --done: #475569;
     --green: #22c55e;
     --red: #ef4444;
@@ -23,23 +25,28 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
-    background: radial-gradient(1200px 700px at 70% -10%, #1e3a5f 0%, var(--bg) 55%);
+    background: radial-gradient(1200px 700px at 70% -10%, #46260e 0%, var(--bg) 55%);
     color: var(--text);
     font-family: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
     padding: 16px;
     min-height: 100%;
+    display: flex;
   }
   button { font-family: inherit; cursor: pointer; border: none; }
   input, select { font-family: inherit; }
 
-  .app { max-width: 1400px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .app { max-width: 1400px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; flex: 1; }
 
   /* ---------- Header ---------- */
   header {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   }
-  header h1 { font-size: 1.35rem; letter-spacing: -.02em; display: flex; align-items: center; gap: 10px; }
-  header h1 .logo { font-size: 1.5rem; }
+  header h1 { font-size: 1.35rem; letter-spacing: -.02em; display: flex; align-items: center; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand svg { display: block; }
+  .brand-name { font-size: .92rem; font-weight: 800; letter-spacing: .03em; color: #fff; white-space: nowrap; }
+  .brand-name small { display: block; font-size: .6rem; font-weight: 600; color: var(--accent-pale); letter-spacing: .18em; }
+  .brand-divider { width: 1px; height: 26px; background: var(--line); }
   .header-tools { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
   .tool-btn {
     background: var(--panel); color: var(--muted); border: 1px solid var(--line);
@@ -56,7 +63,7 @@
   .progress-track { flex: 1 1 240px; height: 14px; background: #0b1220; border-radius: 999px; overflow: hidden; }
   .progress-fill {
     height: 100%; width: 0%;
-    background: linear-gradient(90deg, #2563eb, #60a5fa);
+    background: linear-gradient(90deg, #ea580c, var(--accent-light));
     border-radius: 999px; transition: none;
   }
   .progress-meta { display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; }
@@ -65,7 +72,10 @@
   .progress-meta .kv b { color: var(--text); font-variant-numeric: tabular-nums; margin-left: 4px; }
 
   /* ---------- Layout ---------- */
-  .main { display: grid; grid-template-columns: minmax(330px, 1fr) minmax(260px, .8fr) minmax(300px, .9fr); gap: 14px; align-items: stretch; }
+  .main {
+    display: grid; grid-template-columns: minmax(320px, 1fr) minmax(340px, 1.1fr) minmax(260px, .85fr);
+    gap: 14px; align-items: stretch; flex: 1; min-height: 0;
+  }
   .card {
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 16px; display: flex; flex-direction: column; min-height: 480px;
@@ -84,10 +94,10 @@
   .item-row.drag-over { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .item-row.current {
     border-color: var(--accent);
-    box-shadow: 0 0 12px rgba(59,130,246,.45), inset 0 0 0 1px var(--accent);
-    background: linear-gradient(90deg, rgba(59,130,246,.15), var(--panel-2));
+    box-shadow: 0 0 12px rgba(243,115,33,.45), inset 0 0 0 1px var(--accent);
+    background: linear-gradient(90deg, rgba(243,115,33,.15), var(--panel-2));
   }
-  .item-row.current .item-title-input { color: #93c5fd; font-weight: 800; }
+  .item-row.current .item-title-input { color: var(--accent-pale); font-weight: 800; }
   .item-row.done { opacity: .55; }
   .item-row.done .item-title-input { color: var(--muted); text-decoration: line-through; }
   .drag-handle { color: var(--muted); cursor: grab; user-select: none; text-align: center; font-size: 1rem; }
@@ -126,8 +136,8 @@
     background: linear-gradient(180deg, #334155, #24334a);
     transition: none;
   }
-  .tl-bar.current .tl-fill { background: linear-gradient(180deg, #60a5fa, #2563eb); }
-  .tl-bar.current { border-color: var(--accent); box-shadow: 0 0 14px rgba(59,130,246,.5); }
+  .tl-bar.current .tl-fill { background: linear-gradient(180deg, var(--accent-light), #ea580c); }
+  .tl-bar.current { border-color: var(--accent); box-shadow: 0 0 14px rgba(243,115,33,.5); }
   .tl-bar.done .tl-fill { height: 0%; }
   .tl-bar.done { opacity: .55; }
   .tl-label {
@@ -138,23 +148,23 @@
   .tl-bar.current .tl-label .tl-title { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
   .tl-bar.done .tl-label .tl-title { color: var(--muted); text-decoration: line-through; }
   .tl-label .tl-time { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .78rem; white-space: nowrap; }
-  .tl-bar.current .tl-label .tl-time { color: #dbeafe; font-weight: 700; }
+  .tl-bar.current .tl-label .tl-time { color: #ffedd5; font-weight: 700; }
   .tl-label .tl-mark { font-size: .8rem; }
 
   /* ---------- Now panel ---------- */
   .now-card { align-items: stretch; text-align: center; }
-  .now-label { font-size: .8rem; color: var(--muted); letter-spacing: .12em; margin-top: 6px; }
+  .now-label { font-size: .8rem; color: var(--muted); letter-spacing: .12em; margin-top: auto; padding-top: 6px; }
   #nowTitle {
-    font-size: clamp(1.3rem, 2.6vw, 2rem); font-weight: 800; color: #93c5fd;
+    font-size: clamp(1.3rem, 2.6vw, 2.2rem); font-weight: 800; color: var(--accent-pale);
     margin: 8px 0 4px; word-break: keep-all; min-height: 1.3em;
   }
   #nowTime {
-    font-size: clamp(3.4rem, 8vw, 6rem); font-weight: 800; line-height: 1.05;
+    font-size: clamp(3.4rem, 9vw, 7.5rem); font-weight: 800; line-height: 1.05;
     font-variant-numeric: tabular-nums; letter-spacing: .02em;
-    text-shadow: 0 0 30px rgba(59,130,246,.35);
+    text-shadow: 0 0 30px rgba(243,115,33,.35);
     margin: 6px 0 2px;
   }
-  #nowTime.warning { color: var(--amber); }
+  #nowTime.warning { color: #facc15; }
   #nowTime.danger { color: var(--red); animation: blink 1s step-end infinite; }
   @keyframes blink { 50% { opacity: .45; } }
   .next-box {
@@ -180,7 +190,7 @@
   .ctl:hover { filter: brightness(1.2); }
   .ctl:active { transform: scale(.96); }
   .ctl:disabled { opacity: .35; cursor: not-allowed; filter: none; transform: none; }
-  .ctl.primary { background: linear-gradient(135deg, #2563eb, #3b82f6); border-color: #3b82f6; color: #fff; }
+  .ctl.primary { background: linear-gradient(135deg, #ea580c, var(--accent)); border-color: var(--accent); color: #fff; }
   .ctl.danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.5); color: #fca5a5; }
   .ctl.step { min-width: 72px; }
 
@@ -200,9 +210,29 @@
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 7px 12px; font-size: .8rem; transition: .15s;
   }
-  .mini-btn:hover { border-color: var(--accent); color: #93c5fd; }
+  .mini-btn:hover { border-color: var(--accent); color: var(--accent-pale); }
 
   footer.credit { text-align: center; color: #475569; font-size: .74rem; padding: 6px 0 2px; }
+
+  /* ---------- Fullscreen: 화면 꽉 채우기 + 확대 ---------- */
+  :fullscreen body { padding: 20px 30px; }
+  :fullscreen .app { max-width: none; }
+  :fullscreen .card { min-height: 0; }
+  :fullscreen #nowTitle { font-size: clamp(2rem, 3.6vw, 3.4rem); }
+  :fullscreen #nowTime { font-size: clamp(5.5rem, 12.5vw, 12rem); }
+  :fullscreen .now-label { font-size: 1rem; }
+  :fullscreen .next-box #nextTitle { font-size: 1.5rem; }
+  :fullscreen .next-box .nb-label, :fullscreen #nextDur { font-size: 1rem; }
+  :fullscreen .eta-box { font-size: 1.05rem; }
+  :fullscreen .tl-label { font-size: 1.05rem; }
+  :fullscreen .tl-label .tl-time { font-size: .95rem; }
+  :fullscreen .item-row input { font-size: 1.1rem; }
+  :fullscreen .item-no { font-size: 1rem; }
+  :fullscreen .progress-track { height: 18px; }
+  :fullscreen .progress-meta .pct { font-size: 1.6rem; }
+  :fullscreen .progress-meta .kv { font-size: 1rem; }
+  :fullscreen .ctl { font-size: 1.15rem; padding: 16px 28px; min-width: 120px; }
+  :fullscreen header h1 { font-size: 1.7rem; }
 
   /* ---------- Responsive ---------- */
   @media (max-width: 1024px) {
@@ -223,7 +253,18 @@
 <div class="app">
 
   <header>
-    <h1><span class="logo">⏱️</span> 교육 실습 타임워치</h1>
+    <h1>
+      <span class="brand" title="Hanwha Systems">
+        <svg viewBox="0 0 78 30" width="66" height="26" aria-hidden="true">
+          <circle cx="14" cy="15" r="10.5" fill="var(--accent)"/>
+          <circle cx="39" cy="15" r="8" fill="none" stroke="var(--accent)" stroke-width="5"/>
+          <path d="M 72 15 A 8 8 0 1 1 64 7" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">Hanwha Systems<small>한화시스템</small></span>
+      </span>
+      <span class="brand-divider"></span>
+      교육 실습 타임워치
+    </h1>
     <div class="header-tools">
       <button id="soundBtn" class="tool-btn on" title="종료 효과음">🔔 효과음</button>
       <button id="ttsBtn" class="tool-btn" title="다음 단계 음성 안내">🗣 음성 안내</button>
@@ -260,13 +301,7 @@
       </div>
     </section>
 
-    <!-- 타임라인 시각화 -->
-    <section class="card timeline-card">
-      <h2>📊 전체 일정 타임라인</h2>
-      <div id="timeline"></div>
-    </section>
-
-    <!-- 현재 진행 -->
+    <!-- 현재 진행 (가운데) -->
     <section class="card now-card">
       <div class="now-label">현재 진행</div>
       <div id="nowTitle">대기 중</div>
@@ -279,6 +314,12 @@
         <div id="nextTitle">-</div>
         <div id="nextDur"></div>
       </div>
+    </section>
+
+    <!-- 타임라인 시각화 (오른쪽) -->
+    <section class="card timeline-card">
+      <h2>📊 전체 일정 타임라인</h2>
+      <div id="timeline"></div>
     </section>
   </div>
 
@@ -304,7 +345,7 @@
     <span style="margin-left:auto;color:var(--muted);font-size:.74rem;">단축키: Space 시작/일시정지 · ← → 단계 이동</span>
   </div>
 
-  <footer class="credit">Training Timeline Timer · by 박치현 · 브라우저에서 바로 실행되는 단일 파일 앱 · 데이터는 이 브라우저에만 저장됩니다</footer>
+  <footer class="credit">Hanwha Systems · Training Timeline Timer · by 박치현 · 브라우저에서 바로 실행되는 단일 파일 앱 · 데이터는 이 브라우저에만 저장됩니다</footer>
 </div>
 
 <script>
