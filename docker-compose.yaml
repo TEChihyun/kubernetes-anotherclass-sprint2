@@ -54,10 +54,18 @@ services:
       bash -c
         "for i in `seq 1 30`; do
           mongosh mongodb:27017 --eval \"
-            rs.initiate({
-              _id: 'rs0',
-              members: [ { _id: 0, host: 'mongodb:27017' } ]
-            })
+            try {
+              rs.initiate({
+                _id: 'rs0',
+                members: [ { _id: 0, host: 'mongodb:27017' } ]
+              });
+            } catch (e) {
+              if (e.codeName === 'AlreadyInitialized') {
+                print('Replica set already initialized, skipping.');
+              } else {
+                throw e;
+              }
+            }
           \" &&
           s=$$? &&
           break || s=$$?;
