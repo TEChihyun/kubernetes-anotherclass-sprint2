@@ -1,0 +1,72 @@
+version: "3.8"
+
+services:
+  rocketchat:
+    image: rocket.chat:6.10.2
+    restart: unless-stopped
+    container_name: rocketchat
+    command: >
+      bash -c
+        "for i in `seq 1 30`; do
+          node main.js &&
+          s=$$? &&
+          break || s=$$?;
+          echo \"Tried $$i times. Waiting 5 secs...\";
+          sleep 5;
+        done; (exit $$s)"
+    environment:
+      PORT: 3000
+      ROOT_URL: http://localhost:3000
+      MONGO_URL: mongodb://mongodb:27017/rocketchat?replicaSet=rs0
+      MONGO_OPLOG_URL: mongodb://mongodb:27017/local?replicaSet=rs0
+      DEPLOY_METHOD: docker
+    depends_on:
+      - mongodb
+    ports:
+      - "3000:3000"
+    volumes:
+      - rocketchat_uploads:/app/uploads
+    networks:
+      - rocketchat_network
+
+  mongodb:
+    image: mongo:6.0
+    restart: unless-stopped
+    container_name: mongodb
+    command: mongod --oplogSize 128 --replSet rs0
+    volumes:
+      - mongodb_data:/data/db
+      - mongodb_dump:/dump
+    networks:
+      - rocketchat_network
+
+  mongodb-init-replica:
+    image: mongo:6.0
+    container_name: mongodb-init-replica
+    command: >
+      bash -c
+        "for i in `seq 1 30`; do
+          mongosh mongodb:27017 --eval \"
+            rs.initiate({
+              _id: 'rs0',
+              members: [ { _id: 0, host: 'mongodb:27017' } ]
+            })
+          \" &&
+          s=$$? &&
+          break || s=$$?;
+          echo \"Tried $$i times. Waiting 5 secs...\";
+          sleep 5;
+        done; (exit $$s)"
+    depends_on:
+      - mongodb
+    networks:
+      - rocketchat_network
+
+networks:
+  rocketchat_network:
+    driver: bridge
+
+volumes:
+  mongodb_data:
+  mongodb_dump:
+  rocketchat_uploads:
