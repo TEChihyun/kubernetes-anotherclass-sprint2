@@ -1,0 +1,11 @@
+# 도메인이 없으므로 IP 접속용으로 자체서명(internal) 인증서를 발급합니다.
+# 브라우저에서 "안전하지 않음" 경고가 뜨는 건 정상이며, "고급 > 계속 진행"으로 넘어가면
+# https:// 로 접속되어 secure context가 확보되므로 crypto.randomUUID 등이 정상 동작합니다.
+:80 {
+	redir https://{host}{uri} permanent
+}
+
+:443 {
+	tls internal
+	reverse_proxy rocketchat:3000
+}

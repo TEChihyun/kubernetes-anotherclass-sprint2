@@ -14,7 +14,8 @@ services:
         done; (exit $$s)"
     environment:
       PORT: 3000
-      ROOT_URL: http://localhost:3000
+      # .env 파일에 ROOT_URL=https://<서버 공인 IP> 를 넣어 오버라이드하세요.
+      ROOT_URL: ${ROOT_URL:-https://localhost}
       MONGO_URL: mongodb://mongodb:27017/rocketchat?replicaSet=rs0
       MONGO_OPLOG_URL: mongodb://mongodb:27017/local?replicaSet=rs0
       DEPLOY_METHOD: docker
@@ -23,10 +24,28 @@ services:
         condition: service_healthy
       mongodb-init-replica:
         condition: service_completed_successfully
-    ports:
-      - "3000:3000"
+    # 외부 포트 노출 없음: caddy 를 통해서만 접근 (HTTPS 없이 직접 3000으로
+    # 접속하면 IP 주소 기준으로는 secure context가 아니라 crypto.randomUUID 등이 깨집니다)
+    expose:
+      - "3000"
     volumes:
       - rocketchat_uploads:/app/uploads
+    networks:
+      - rocketchat_network
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    container_name: caddy
+    depends_on:
+      - rocketchat
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
     networks:
       - rocketchat_network
 
@@ -86,3 +105,5 @@ volumes:
   mongodb_data:
   mongodb_dump:
   rocketchat_uploads:
+  caddy_data:
+  caddy_config:
