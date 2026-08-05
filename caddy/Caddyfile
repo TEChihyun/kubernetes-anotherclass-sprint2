@@ -1,11 +1,15 @@
 # 도메인이 없으므로 IP 접속용으로 자체서명(internal) 인증서를 발급합니다.
 # 브라우저에서 "안전하지 않음" 경고가 뜨는 건 정상이며, "고급 > 계속 진행"으로 넘어가면
 # https:// 로 접속되어 secure context가 확보되므로 crypto.randomUUID 등이 정상 동작합니다.
-:80 {
-	redir https://{host}{uri} permanent
-}
-
-:443 {
+#
+# tls internal 은 접속에 쓸 호스트명을 site 주소로 명시해야 각 호스트명에 대한
+# 인증서를 미리 발급합니다. 명시 안 하면(:443 catch-all) SNI에 맞는 인증서를 못 찾아
+# "tlsv1 alert internal error"로 핸드셰이크가 실패합니다.
+localhost, 23.45.124.163 {
 	tls internal
 	reverse_proxy rocketchat:3000
+}
+
+:80 {
+	redir https://{host}{uri} permanent
 }
