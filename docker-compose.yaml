@@ -1,8 +1,6 @@
-version: "3.8"
-
 services:
   rocketchat:
-    image: rocket.chat:6.10.2
+    image: rocket.chat:latest
     restart: unless-stopped
     container_name: rocketchat
     command: >
@@ -21,7 +19,10 @@ services:
       MONGO_OPLOG_URL: mongodb://mongodb:27017/local?replicaSet=rs0
       DEPLOY_METHOD: docker
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
+      mongodb-init-replica:
+        condition: service_completed_successfully
     ports:
       - "3000:3000"
     volumes:
@@ -30,10 +31,16 @@ services:
       - rocketchat_network
 
   mongodb:
-    image: mongo:6.0
+    image: mongo:8.0
     restart: unless-stopped
     container_name: mongodb
     command: mongod --oplogSize 128 --replSet rs0
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
     volumes:
       - mongodb_data:/data/db
       - mongodb_dump:/dump
@@ -41,7 +48,7 @@ services:
       - rocketchat_network
 
   mongodb-init-replica:
-    image: mongo:6.0
+    image: mongo:8.0
     container_name: mongodb-init-replica
     command: >
       bash -c
@@ -58,7 +65,8 @@ services:
           sleep 5;
         done; (exit $$s)"
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
     networks:
       - rocketchat_network
 
