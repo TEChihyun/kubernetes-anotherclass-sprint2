@@ -6,11 +6,13 @@
 // 사전 준비 (Jenkins 관리 화면)
 //   1) Credentials 등록
 //        - git-server-cred      : Git 서버(23.45.124.158:8000) 계정 (Username with password)
-//        - docker-registry-cred : 사설 레지스트리 계정 (Username with password)
+//        - docker-registry-cred : 이미지 저장소(192.168.56.105) 계정 (Username with password)
 //          * 레지스트리가 인증 없이 열려있으면 아래 REGISTRY_CREDENTIALS_ID 를 '' 로 두세요.
 //   2) 에이전트에 'build-center' 라벨 부여 + docker CLI 사용 가능 상태
-//   3) 사설 레지스트리가 HTTP면 에이전트의 /etc/docker/daemon.json 에
-//        { "insecure-registries": ["23.45.124.158:5000"] }
+//      * Git 서버(23.45.x)와 이미지 저장소(192.168.56.x)가 다른 대역이므로
+//        에이전트에서 양쪽 모두 도달 가능해야 한다.
+//   3) 이미지 저장소가 HTTP면 에이전트의 /etc/docker/daemon.json 에
+//        { "insecure-registries": ["192.168.56.105:5000"] }
 // =============================================================================
 
 // 컨테이너 실행 공통 헬퍼.
@@ -59,12 +61,16 @@ pipeline {
 
     environment {
         // --- 서버 주소 ------------------------------------------------------
+        // Git 서버와 Docker 레지스트리는 서로 다른 호스트다.
         GIT_SERVER               = '23.45.124.158:8000'
         GIT_PROTOCOL             = 'http'
         GIT_CREDENTIALS_ID       = 'git-server-cred'
 
-        // TODO: 실제 사설 레지스트리 주소로 교체
-        REGISTRY                 = '23.45.124.158:5000'
+        // 이미지 저장소 (별도 호스트)
+        // TODO: 포트 확인 필요. 5000 은 docker distribution 기본값이고,
+        //       Harbor/Nexus 라면 443 또는 8081 등으로 다르다. 확인 명령은 README 참고.
+        REGISTRY                 = '192.168.56.105:5000'
+        // 인증 없는 레지스트리면 '' 로 비워두면 로그인을 건너뛴다.
         REGISTRY_CREDENTIALS_ID  = 'docker-registry-cred'
 
         // --- 이미지 --------------------------------------------------------

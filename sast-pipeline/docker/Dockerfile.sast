@@ -12,8 +12,8 @@
 # ---------------------------------------------------------------------------
 # TODO: SAST_HOME 을 static:4.9 의 실제 설치 경로로 맞출 것.
 #   확인 방법:
-#     docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'command -v csbuild'
-#     docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'ls -d /opt/*'
+#     docker run --rm 192.168.56.105:5000/static:4.9 sh -lc 'command -v csbuild'
+#     docker run --rm 192.168.56.105:5000/static:4.9 sh -lc 'ls -d /opt/*'
 #   csbuild 가 /usr/local/bin 처럼 흩어져 있다면 COPY 대상을 그에 맞게 늘려야 한다.
 # ---------------------------------------------------------------------------
 

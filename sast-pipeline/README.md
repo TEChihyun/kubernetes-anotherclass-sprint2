@@ -3,6 +3,13 @@
 `23.45.124.158:8000` Git 서버의 소스를 받아 빌드하고, csbuild 로 SAST 분석까지 수행한 뒤
 워크스페이스를 정리하는 Jenkins 파이프라인.
 
+인프라는 두 호스트로 나뉘어 있습니다.
+
+| 역할 | 주소 | 사용처 |
+|------|------|--------|
+| Git 서버 | `23.45.124.158:8000` | 분석 대상 소스 체크아웃 |
+| Docker 레지스트리 | `192.168.56.105:5000` | `aesa-build`, `static:4.9` 이미지 pull |
+
 ```
 sast-pipeline/
 ├── Jenkinsfile                # 파이프라인 본체
@@ -30,7 +37,7 @@ sast-pipeline/
 `/opt/static` 은 추정값입니다. 실제 경로를 확인하세요.
 
 ```bash
-docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'command -v csbuild; ls -d /opt/*'
+docker run --rm 192.168.56.105:5000/static:4.9 sh -lc 'command -v csbuild; ls -d /opt/*'
 ```
 
 경로가 다르면 `Dockerfile.sast` 의 `ARG SAST_HOME` 한 줄만 고치면 됩니다.
@@ -38,17 +45,35 @@ docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'command -v csbuild; ls -d 
 `Dockerfile.sast` 마지막 `RUN command -v csbuild && command -v make` 가
 이 설정이 틀렸을 때 이미지 빌드 시점에 바로 실패시킵니다.
 
-### 2. 레지스트리 주소
+### 2. 레지스트리 포트
 
-`Jenkinsfile` 의 `REGISTRY = '23.45.124.158:5000'` 을 실제 값으로 교체.
-HTTP 레지스트리라면 에이전트에 다음 설정이 필요합니다.
+이미지 저장소는 Git 서버와 다른 호스트(`192.168.56.105`)에 있습니다.
+포트는 `5000`(docker distribution 기본값)으로 가정했습니다.
+Harbor / Nexus 등을 쓰고 있다면 포트가 다르므로 먼저 확인하세요.
+
+```bash
+# 어느 포트가 열려 있는지
+curl -s -o /dev/null -w '%{http_code}\n' http://192.168.56.105:5000/v2/
+
+# 저장된 이미지 목록 (레지스트리 API v2)
+curl -s http://192.168.56.105:5000/v2/_catalog
+```
+
+값이 다르면 `Jenkinsfile` 의 `REGISTRY` 한 줄만 교체하면 됩니다
+(`BUILD_IMAGE` / `STATIC_IMAGE` 가 이 값을 참조합니다).
+
+HTTP 레지스트리라면 **빌드 에이전트**에 아래 설정 후 docker 재시작이 필요합니다.
+없으면 `http: server gave HTTP response to HTTPS client` 로 pull 이 실패합니다.
 
 ```json
 // /etc/docker/daemon.json
-{ "insecure-registries": ["23.45.124.158:5000"] }
+{ "insecure-registries": ["192.168.56.105:5000"] }
 ```
 
 인증이 없는 레지스트리면 `REGISTRY_CREDENTIALS_ID` 를 `''` 로 두세요.
+
+> 두 호스트가 서로 다른 대역(`23.45.x` / `192.168.56.x`)입니다.
+> 빌드 에이전트에서 **양쪽 모두** 도달 가능한지 먼저 확인하세요.
 
 ### 3. Jenkins Credentials 와 잡 구성
 
