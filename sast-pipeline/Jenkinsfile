@@ -1,0 +1,277 @@
+// =============================================================================
+// AESA - Build & SAST Pipeline
+//
+// 흐름: 소스 체크아웃 -> 소스 빌드 -> SAST 통합 이미지 빌드 -> SAST 분석 -> 정리
+//
+// 사전 준비 (Jenkins 관리 화면)
+//   1) Credentials 등록
+//        - git-server-cred      : Git 서버(23.45.124.158:8000) 계정 (Username with password)
+//        - docker-registry-cred : 사설 레지스트리 계정 (Username with password)
+//          * 레지스트리가 인증 없이 열려있으면 아래 REGISTRY_CREDENTIALS_ID 를 '' 로 두세요.
+//   2) 에이전트에 'build-center' 라벨 부여 + docker CLI 사용 가능 상태
+//   3) 사설 레지스트리가 HTTP면 에이전트의 /etc/docker/daemon.json 에
+//        { "insecure-registries": ["23.45.124.158:5000"] }
+// =============================================================================
+
+// 컨테이너 실행 공통 헬퍼.
+//  - -u 로 호스트 UID/GID 를 넘겨 산출물이 root 소유가 되는 것을 막는다.
+//    (root 소유가 되면 마지막 cleanWs 가 Permission denied 로 실패한다)
+//  - --rm + 고유 이름으로 중단된 잡의 컨테이너 잔재를 남기지 않는다.
+def runInContainer(String image, String containerName, String script) {
+    sh """
+        docker run --rm \\
+            --name ${containerName} \\
+            -u ${env.HOST_UIDGID} \\
+            -v "${env.WORKSPACE}/${env.SRC_DIR}":/work \\
+            -v "${env.WORKSPACE}/${env.OUT_DIR}":/out \\
+            -w /work \\
+            ${image} \\
+            /bin/sh -lc '${script}'
+    """
+}
+
+pipeline {
+    agent { label 'build-center' }
+
+    options {
+        // 같은 워크스페이스/컨테이너 이름을 두 잡이 동시에 쓰면 서로를 깨뜨린다.
+        disableConcurrentBuilds()
+        // SAST 캡처 빌드는 일반 빌드보다 느리다. 무한 대기 방지.
+        timeout(time: 3, unit: 'HOURS')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        timestamps()
+        // skipDefaultCheckout 은 켜지 않는다.
+        // 기본 체크아웃이 이 저장소(Jenkinsfile + Dockerfile.sast)를 워크스페이스
+        // 루트로 가져오고, 분석 대상 소스는 별도로 src/ 하위에 받는다.
+        // -> 잡을 "Pipeline script from SCM" 으로 만들어야 한다.
+    }
+
+    parameters {
+        string(name: 'GIT_REPO_PATH', defaultValue: 'CDE-OOOOO',
+               description: 'Git 서버상의 프로젝트 경로. 그룹이 있으면 "group/CDE-OOOOO" 형태로 입력')
+        string(name: 'SRC_BRANCH', defaultValue: 'main',
+               description: '분석 대상 브랜치')
+        booleanParam(name: 'RUN_SAST', defaultValue: true,
+                     description: '해제하면 빌드까지만 수행 (커밋 단위 빠른 검증용)')
+        booleanParam(name: 'KEEP_WORKSPACE', defaultValue: false,
+                     description: '체크하면 종료 후에도 워크스페이스를 남긴다 (실패 원인 분석용)')
+    }
+
+    environment {
+        // --- 서버 주소 ------------------------------------------------------
+        GIT_SERVER               = '23.45.124.158:8000'
+        GIT_PROTOCOL             = 'http'
+        GIT_CREDENTIALS_ID       = 'git-server-cred'
+
+        // TODO: 실제 사설 레지스트리 주소로 교체
+        REGISTRY                 = '23.45.124.158:5000'
+        REGISTRY_CREDENTIALS_ID  = 'docker-registry-cred'
+
+        // --- 이미지 --------------------------------------------------------
+        // Docker 이미지 이름(repository)에는 대문자를 쓸 수 없다.
+        // 'AESA_build' -> 'aesa-build'. :latest 대신 항상 버전을 고정한다.
+        BUILD_IMAGE  = "${REGISTRY}/aesa-build:1.0.0"
+        STATIC_IMAGE = "${REGISTRY}/static:4.9"
+        // 빌드 툴체인 + SAST 를 합친 로컬 이미지 (docker/Dockerfile.sast 로 생성)
+        SAST_IMAGE   = "aesa-sast:4.9-1.0.0"
+
+        // --- 워크스페이스 레이아웃 -------------------------------------------
+        // 소스는 반드시 하위 디렉토리로 받는다. 루트에 받으면 리포트와 섞여서
+        // "소스만 정리" 가 불가능해진다.
+        SRC_DIR = 'src'
+        OUT_DIR = 'out'
+        // 이 저장소에서 Jenkinsfile 이 들어있는 디렉토리 (Dockerfile.sast 위치 기준)
+        PIPELINE_DIR = 'sast-pipeline'
+
+        // --- 빌드 / 분석 명령 ------------------------------------------------
+        BUILD_CMD = 'make build -j$(nproc)'
+        // csbuild <빌드명령> -- 형태. 캡처와 분석이 한 번에 수행된다.
+        SAST_CMD  = 'csbuild make -- '
+    }
+
+    stages {
+
+        stage('준비') {
+            steps {
+                script {
+                    // 컨테이너에 넘길 호스트 UID/GID. 산출물 소유권 문제 방지.
+                    env.HOST_UIDGID = sh(script: 'echo "$(id -u):$(id -g)"',
+                                         returnStdout: true).trim()
+                    echo "컨테이너 실행 사용자: ${env.HOST_UIDGID}"
+                }
+
+                // 볼륨 마운트 전에 미리 만들어야 root 소유로 생성되지 않는다.
+                sh "mkdir -p '${OUT_DIR}'"
+
+                script {
+                    if (env.REGISTRY_CREDENTIALS_ID?.trim()) {
+                        withCredentials([usernamePassword(
+                                credentialsId: env.REGISTRY_CREDENTIALS_ID,
+                                usernameVariable: 'REG_USER',
+                                passwordVariable: 'REG_PASS')]) {
+                            // 비밀번호가 로그/ps 에 남지 않도록 stdin 으로 전달
+                            sh '''
+                                set +x
+                                echo "$REG_PASS" | docker login "$REGISTRY" \
+                                    -u "$REG_USER" --password-stdin
+                            '''
+                        }
+                    }
+                }
+
+                // 레지스트리 순단은 흔하다. 재시도로 감싼다.
+                retry(3) {
+                    sh "docker pull '${BUILD_IMAGE}'"
+                }
+                retry(3) {
+                    sh "docker pull '${STATIC_IMAGE}'"
+                }
+            }
+        }
+
+        stage('소스 체크아웃') {
+            steps {
+                dir("${SRC_DIR}") {
+                    checkout scmGit(
+                        branches: [[name: "*/${params.SRC_BRANCH}"]],
+                        userRemoteConfigs: [[
+                            url: "${GIT_PROTOCOL}://${GIT_SERVER}/${params.GIT_REPO_PATH}.git",
+                            credentialsId: "${GIT_CREDENTIALS_ID}"
+                        ]],
+                        extensions: [
+                            // 히스토리는 필요 없다. 대형 레포에서 체크아웃 시간이 크게 줄어든다.
+                            [$class: 'CloneOption', shallow: true, depth: 1,
+                             noTags: true, timeout: 30],
+                            [$class: 'CheckoutOption', timeout: 30]
+                        ]
+                    )
+                }
+
+                script {
+                    // "어느 커밋을 분석했는가" 는 SAST 결과의 전제조건이다. 반드시 기록.
+                    env.SRC_COMMIT = sh(
+                        script: "git -C '${SRC_DIR}' rev-parse HEAD",
+                        returnStdout: true).trim()
+                    currentBuild.description =
+                        "${params.GIT_REPO_PATH} @ ${params.SRC_BRANCH} (${env.SRC_COMMIT.take(8)})"
+                    echo "분석 대상 커밋: ${env.SRC_COMMIT}"
+                }
+            }
+        }
+
+        stage('소스 빌드') {
+            steps {
+                // 빌드가 깨진 소스로 SAST 를 돌리는 것은 시간 낭비다. 여기서 먼저 막는다.
+                runInContainer("${BUILD_IMAGE}",
+                               "aesa-build-${BUILD_NUMBER}",
+                               "${BUILD_CMD}")
+            }
+        }
+
+        stage('SAST 이미지 빌드') {
+            when { expression { return params.RUN_SAST } }
+            steps {
+                // static:4.9 에는 SAST 만 있고 빌드 툴체인이 없다.
+                // csbuild 는 컴파일러 호출을 가로채는 방식이므로 툴체인이 같은
+                // 컨테이너 안에 있어야 한다. 두 이미지를 합쳐 로컬 이미지를 만든다.
+                sh """
+                    docker build \\
+                        --build-arg BUILD_IMAGE='${BUILD_IMAGE}' \\
+                        --build-arg STATIC_IMAGE='${STATIC_IMAGE}' \\
+                        -t '${SAST_IMAGE}' \\
+                        -f '${PIPELINE_DIR}/docker/Dockerfile.sast' \\
+                        '${PIPELINE_DIR}/docker'
+                """
+                // 툴체인과 SAST 가 실제로 같이 살아있는지 즉시 확인.
+                // 여기서 실패하면 Dockerfile.sast 의 경로 설정을 고쳐야 한다.
+                sh """
+                    docker run --rm '${SAST_IMAGE}' /bin/sh -lc \\
+                        'command -v make && command -v csbuild'
+                """
+            }
+        }
+
+        stage('SAST 분석') {
+            when { expression { return params.RUN_SAST } }
+            steps {
+                // [중요] 캡처 전 완전 초기화.
+                // 이전 stage 의 빌드 산출물이 남아 있으면 make 가 "할 일 없음" 으로
+                // 끝나고 csbuild 는 아무것도 캡처하지 못한 채 "성공" 한다.
+                // make clean 은 타겟이 없을 수 있어 git clean 으로 확실히 지운다.
+                sh "git -C '${SRC_DIR}' clean -xffd"
+
+                runInContainer("${SAST_IMAGE}",
+                               "aesa-sast-${BUILD_NUMBER}",
+                               "${SAST_CMD} 2>&1 | tee /out/sast.log")
+            }
+        }
+
+        stage('분석 결과 검증') {
+            when { expression { return params.RUN_SAST } }
+            steps {
+                script {
+                    // 캡처 0건 조용한 실패를 잡는 방어선.
+                    // 실제로 컴파일이 일어났다면 오브젝트 파일이 존재해야 한다.
+                    def objCount = sh(
+                        script: "find '${SRC_DIR}' -name '*.o' -o -name '*.obj' | wc -l",
+                        returnStdout: true).trim() as Integer
+
+                    echo "캡처된 컴파일 산출물: ${objCount} 개"
+
+                    if (objCount == 0) {
+                        error("""
+                            SAST 가 컴파일 단위를 하나도 캡처하지 못했습니다.
+                            확인할 것:
+                              - SAST 이미지 안에서 make 가 실제로 빌드를 수행했는지 (out/sast.log)
+                              - 툴체인 경로/환경변수가 통합 이미지에 제대로 반영됐는지
+                              - 분석 직전 소스가 완전히 clean 상태였는지
+                        """.stripIndent())
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            // [중요] 정리보다 먼저 보존한다.
+            // 순서가 반대면 잡이 아무 산출물도 남기지 않는다.
+            archiveArtifacts artifacts: "${OUT_DIR}/**",
+                             allowEmptyArchive: true,
+                             fingerprint: false
+        }
+
+        cleanup {
+            // 성공/실패/중단/타임아웃 모두에서 실행된다.
+            // 그래서 각 stage 마다 cleanWs 를 넣을 필요가 없다.
+            script {
+                // 중단된 잡이 남긴 컨테이너 회수
+                sh """
+                    docker rm -f 'aesa-build-${BUILD_NUMBER}' \\
+                                 'aesa-sast-${BUILD_NUMBER}' 2>/dev/null || true
+                """
+
+                if (env.REGISTRY_CREDENTIALS_ID?.trim()) {
+                    sh "docker logout '${REGISTRY}' 2>/dev/null || true"
+                }
+
+                if (params.KEEP_WORKSPACE) {
+                    echo "KEEP_WORKSPACE=true 이므로 워크스페이스를 보존합니다: ${env.WORKSPACE}"
+                } else {
+                    // 컨테이너가 root 로 만든 파일이 남아있으면 cleanWs 가 실패한다.
+                    // 안전망으로 root 권한 컨테이너를 태워 소유권을 되돌린다.
+                    // (준비 stage 전에 실패했다면 HOST_UIDGID 가 없으므로 건너뛴다)
+                    if (env.HOST_UIDGID) {
+                        sh """
+                            docker run --rm -u 0:0 \\
+                                -v "${WORKSPACE}":/ws \\
+                                '${BUILD_IMAGE}' \\
+                                /bin/sh -lc 'chown -R ${env.HOST_UIDGID} /ws' 2>/dev/null || true
+                        """
+                    }
+                    cleanWs(deleteDirs: true, notFailBuild: true)
+                }
+            }
+        }
+    }
+}

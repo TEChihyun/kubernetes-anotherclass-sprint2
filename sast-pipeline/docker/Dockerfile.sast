@@ -1,0 +1,40 @@
+# =============================================================================
+# SAST 통합 이미지
+#
+# static:4.9 에는 SAST 엔진만 있고 빌드 툴체인이 없다.
+# csbuild 는 make 를 실행하면서 컴파일러 호출을 가로채 분석하는 방식이라
+# 툴체인과 SAST 가 반드시 같은 컨테이너 안에 있어야 한다.
+#
+# 여기서는 "빌드 이미지를 베이스로 두고 SAST 를 얹는" 방향을 택했다.
+# 반대 방향(static 을 베이스로 툴체인 설치)은 static 이미지의 배포판/패키지
+# 매니저/네트워크 접근에 의존해서 훨씬 깨지기 쉽다.
+#
+# ---------------------------------------------------------------------------
+# TODO: SAST_HOME 을 static:4.9 의 실제 설치 경로로 맞출 것.
+#   확인 방법:
+#     docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'command -v csbuild'
+#     docker run --rm 23.45.124.158:5000/static:4.9 sh -lc 'ls -d /opt/*'
+#   csbuild 가 /usr/local/bin 처럼 흩어져 있다면 COPY 대상을 그에 맞게 늘려야 한다.
+# ---------------------------------------------------------------------------
+
+ARG BUILD_IMAGE
+ARG STATIC_IMAGE
+
+FROM ${STATIC_IMAGE} AS sast
+
+FROM ${BUILD_IMAGE}
+
+ARG SAST_HOME=/opt/static
+
+# SAST 엔진 일체를 빌드 툴체인 이미지로 복사
+COPY --from=sast ${SAST_HOME} ${SAST_HOME}
+
+ENV SAST_HOME=${SAST_HOME}
+ENV PATH="${SAST_HOME}/bin:${PATH}"
+
+# 라이선스 파일이 이미지 밖에 있다면 Jenkinsfile 의 runInContainer 에
+# -v 마운트 또는 -e 환경변수를 추가할 것.
+# 예) ENV LICENSE_SERVER=23.45.124.158:27000
+
+# 이미지 자체가 잘못 만들어졌는지 빌드 시점에 바로 드러나게 한다.
+RUN command -v csbuild && command -v make
