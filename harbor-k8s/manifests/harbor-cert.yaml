@@ -1,0 +1,35 @@
+# =============================================================================
+# Harbor TLS 인증서
+#
+# harbor 네임스페이스에 harbor-tls 시크릿을 만든다.
+# values/harbor-values.yaml 의 expose.tls.secret.secretName 과 이름이 같아야 한다.
+#
+# 적용 순서:
+#   kubectl create namespace harbor
+#   kubectl apply -f harbor-k8s/manifests/harbor-cert.yaml
+#   kubectl -n harbor get certificate harbor-tls   # READY=True 확인 후 Harbor 설치
+#
+# [중요] dnsNames 는 실제 접속에 쓸 호스트명과 정확히 일치해야 한다.
+#        IP 로 접속할 계획이면 ipAddresses 항목도 넣어야 한다.
+#        (SAN 에 없는 이름으로 접속하면 docker login 이 인증서 오류로 실패한다)
+# =============================================================================
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-tls
+  namespace: harbor
+spec:
+  secretName: harbor-tls
+  duration: 8760h     # 1년
+  renewBefore: 720h   # 만료 30일 전 자동 갱신
+  commonName: harbor.anotherclass.lan
+  dnsNames:
+    # TODO: 실제 사용할 호스트명으로 수정
+    - harbor.anotherclass.lan
+  # DNS 없이 IP 로 접속할 경우 주석 해제
+  # ipAddresses:
+  #   - 192.168.56.200
+  issuerRef:
+    name: internal-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io

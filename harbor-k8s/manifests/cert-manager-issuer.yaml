@@ -1,0 +1,53 @@
+# =============================================================================
+# 사내 전용 CA 구성 (cert-manager)
+#
+# 전제:
+#   helm repo add jetstack https://charts.jetstack.io
+#   helm install cert-manager jetstack/cert-manager \
+#       -n cert-manager --create-namespace --set crds.enabled=true
+#
+# 왜 자체 CA 를 만드는가:
+#   insecure-registries 로 HTTP 를 쓰면 Harbor 를 쓰는 모든 노드/에이전트에
+#   예외 설정을 넣어야 하고, k8s 가 이미지를 pull 할 때도 같은 문제가 생긴다.
+#   CA 를 하나 만들어 각 호스트의 신뢰 저장소에 한 번 넣어두는 편이
+#   장기적으로 훨씬 단순하고, 인증서 갱신도 cert-manager 가 자동으로 한다.
+#
+# 흐름: selfsigned issuer -> CA 인증서 발급 -> 그 CA 로 서비스 인증서 발급
+# =============================================================================
+
+# 1단계: CA 자신을 서명하기 위한 부트스트랩 issuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+# 2단계: 사내 루트 CA. 이 CA 인증서를 각 호스트에 배포하게 된다.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: internal-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: anotherclass-internal-ca
+  secretName: internal-ca-secret
+  duration: 87600h    # 10년. 루트 CA 를 자주 바꾸면 배포 비용이 크다.
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# 3단계: 실제 서비스 인증서를 발급할 issuer
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: internal-ca-issuer
+spec:
+  ca:
+    secretName: internal-ca-secret

@@ -1,0 +1,102 @@
+# =============================================================================
+# Harbor Helm values (베어메탈 / 단일 노드 기준)
+#
+#   helm repo add harbor https://helm.goharbor.io
+#   helm search repo harbor/harbor --versions | head    # 차트 버전 확인
+#   helm upgrade --install harbor harbor/harbor \
+#       -n harbor --create-namespace \
+#       -f harbor-k8s/values/harbor-values.yaml
+#
+# TODO 표시된 곳을 환경에 맞게 수정한 뒤 사용할 것.
+# =============================================================================
+
+expose:
+  type: ingress
+  tls:
+    enabled: true
+    # cert-manager 가 만든 시크릿을 그대로 쓴다.
+    # 'auto' 로 두면 Harbor 가 자체 서명 인증서를 만드는데,
+    # 그 CA 는 재설치할 때마다 바뀌어서 클라이언트 배포가 번거로워진다.
+    certSource: secret
+    secret:
+      secretName: harbor-tls
+  ingress:
+    hosts:
+      core: harbor.anotherclass.lan   # TODO
+    className: nginx
+    annotations:
+      # [필수] 0 = 무제한. 기본값(1m)이면 큰 레이어를 push 할 때
+      # 413 Request Entity Too Large 로 실패한다.
+      # 레지스트리를 ingress 뒤에 둘 때 가장 흔한 실패 원인이다.
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+      # 큰 이미지 push/pull 중 타임아웃 방지
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "900"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "900"
+
+# docker login / UI 링크 / 토큰 발급에 쓰이는 기준 URL.
+# ingress 호스트명과 다르면 login 은 되는데 push 가 실패하는 증상이 난다.
+externalURL: https://harbor.anotherclass.lan   # TODO
+
+# TODO: 반드시 변경. 운영이라면 values 에 두지 말고
+#   existingSecretAdminPassword 로 시크릿을 참조할 것.
+harborAdminPassword: "Harbor12345"
+
+persistence:
+  enabled: true
+  # helm uninstall 해도 PVC 를 남긴다. 실수로 이미지를 전부 날리는 것을 막는다.
+  resourcePolicy: "keep"
+  persistentVolumeClaim:
+    registry:
+      storageClass: "local-path"   # TODO: longhorn 등으로 변경 가능
+      accessMode: ReadWriteOnce
+      size: 100Gi                  # 이미지 실제 저장 공간. 가장 크게 잡는다.
+    jobservice:
+      jobLog:
+        storageClass: "local-path"
+        accessMode: ReadWriteOnce
+        size: 5Gi
+    database:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 10Gi
+    redis:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 5Gi
+    trivy:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 10Gi
+
+# 취약점 스캔. csbuild SAST 가 자체 소스코드를 본다면
+# Trivy 는 OS 패키지와 서드파티 의존성의 알려진 CVE 를 본다. 서로 대체 불가.
+trivy:
+  enabled: true
+  # 초기 DB 다운로드에 외부망이 필요하다. 폐쇄망이면 offline 모드로 운영.
+  skipUpdate: false
+
+# ---------------------------------------------------------------------------
+# 단일 노드 + RWO 스토리지 기준 설정.
+#
+# local-path 는 ReadWriteMany 를 지원하지 않으므로 replica 를 늘릴 수 없다.
+# 또한 RollingUpdate 는 새 파드가 PVC 를 잡지 못해 교착에 빠지므로
+# Recreate 로 둔다. 다중 노드 + RWX(Longhorn/NFS) 로 가면 그때 늘린다.
+# ---------------------------------------------------------------------------
+updateStrategy:
+  type: Recreate
+
+portal:
+  replicas: 1
+core:
+  replicas: 1
+jobservice:
+  replicas: 1
+registry:
+  replicas: 1
+
+# 내장 PostgreSQL / Redis 사용 (external 로 빼려면 database.type 변경)
+database:
+  type: internal
+redis:
+  type: internal
