@@ -498,6 +498,7 @@ cd /opt/harbor-new && sudo ./install.sh --with-trivy
 | `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락, 또는 서버 인증서를 서명한 CA 와 클라이언트가 신뢰하는 CA 가 다름. 아래 "정밀 진단" 참고 |
 | `doesn't contain any IP SANs` | IP 로 접속 중인데 SAN 에 IP 없음. 2-3 의 `IP.1` 추가 후 재발급 |
 | `unauthorized: unauthorized to access repository` | 프로젝트 없음 또는 권한 없음. UI 에서 프로젝트 생성 |
+| `push access denied ... no basic auth credentials` | 권한 문제가 아니라 **자격증명이 전송되지 않은 것**. 아래 "no basic auth credentials" 참고 |
 | push 시 `413 Request Entity Too Large` | 앞단 리버스 프록시의 body size 제한. `client_max_body_size 0;` 설정 |
 | harbor.yml 을 고쳤는데 반영 안 됨 | `./prepare` 재실행 필요 (9장 "설정 변경") |
 | 디스크가 꽉 참 | UI 의 `Administration > Garbage Collection` 실행 + 프로젝트 보존 정책(Tag Retention) 설정 |
@@ -561,6 +562,36 @@ docker login ${HARBOR_HOST} -u admin
 > ```
 
 > 인증서를 다시 만들 때는 **CA 는 건드리지 말고 서버 인증서만 재발급**하세요(12장). CA 를 새로 만들면 이미 배포한 모든 클라이언트·노드에 다시 배포해야 합니다.
+
+### `no basic auth credentials`
+
+```
+push access denied, repository does not exist or may require authorization:
+authorization failed: no basic auth credentials
+```
+
+로그인은 성공했는데 push 시 자격증명을 못 찾는 상황입니다. 권한 문제가 아닙니다.
+
+| 원인 | 확인 | 해결 |
+|---|---|---|
+| **A. `sudo` 로 push** (가장 흔함) | `docker login` 은 실행 사용자의 `~/.docker/config.json` 에 저장되고, `sudo docker push` 는 `/root/.docker/config.json` 을 봅니다 | `sudo` 없이 push 하거나, `sudo docker login` 으로 root 에도 로그인 |
+| **B. 로그인 주소 ≠ 태그의 주소** | `cat ~/.docker/config.json \| jq '.auths \| keys'` 와 `docker images` 비교 | `auths` 키와 이미지 이름의 레지스트리 부분이 **글자 그대로** 같아야 합니다. `호스트` 로 로그인하고 `호스트:443` 으로 태그하면 별개 레지스트리로 취급됩니다 |
+| **C. 프로젝트 없음** | `curl -s -u admin:'<PW>' --cacert /data/cert/ca.crt https://${HARBOR_DOMAIN}/api/v2.0/projects \| jq '.[].name'` | 7-2 로 프로젝트 생성 |
+
+확실하게 초기화하려면:
+
+```bash
+docker logout ${HARBOR_DOMAIN}
+docker login  ${HARBOR_DOMAIN} -u admin
+docker push   ${HARBOR_DOMAIN}/anotherclass/myapp:1.0
+```
+
+`sudo` 없이 `permission denied while trying to connect to the Docker daemon` 이 나면 docker 그룹이 반영되지 않은 것입니다.
+
+```bash
+sudo usermod -aG docker $USER
+newgrp docker        # 또는 재로그인
+```
 
 ### 로그인 계정
 
