@@ -281,24 +281,84 @@ curl -I --cacert /data/cert/ca.crt https://${HARBOR_DOMAIN}/api/v2.0/systeminfo
 # Docker 용 (디렉터리 이름 = 레지스트리 주소, 포트가 443 이 아니면 포트까지 포함)
 sudo mkdir -p /etc/docker/certs.d/${HARBOR_DOMAIN}
 sudo cp /data/cert/ca.crt /etc/docker/certs.d/${HARBOR_DOMAIN}/ca.crt
-sudo systemctl restart docker
 
 # OS 신뢰 저장소에도 등록 (containerd, curl, 각종 도구가 함께 신뢰)
 sudo cp /data/cert/ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
 sudo update-ca-certificates
 ```
 
-push 테스트:
+> `certs.d` 변경은 데몬 재시작 없이 반영됩니다. `systemctl restart docker` 는 Harbor 컨테이너까지 함께 내리므로 불필요하게 실행하지 마세요(10장 참고).
+
+### 7-1. 로그인
 
 ```bash
-docker login ${HARBOR_DOMAIN} -u admin -p 'Harbor12345'
-
-docker pull nginx:1.27-alpine
-docker tag  nginx:1.27-alpine ${HARBOR_DOMAIN}/library/nginx:1.27-alpine
-docker push ${HARBOR_DOMAIN}/library/nginx:1.27-alpine
+docker login ${HARBOR_DOMAIN} -u admin
+# Password: harbor.yml 의 harbor_admin_password 값
 ```
 
-웹 UI 의 `library` 프로젝트에 이미지가 보이면 성공입니다.
+### 7-2. 프로젝트 먼저 만들기
+
+**Harbor 는 Docker Hub 와 달리 push 할 때 프로젝트를 자동 생성하지 않습니다.** 없는 프로젝트로 push 하면 `unauthorized to access repository` 가 납니다.
+
+웹 UI 에서 `Projects > NEW PROJECT` 로 만들거나, API 로 만듭니다.
+
+```bash
+curl -u admin:'<비밀번호>' --cacert /data/cert/ca.crt \
+  -X POST -H "Content-Type: application/json" \
+  https://${HARBOR_DOMAIN}/api/v2.0/projects \
+  -d '{"project_name":"anotherclass","public":false}'
+
+# 목록 확인
+curl -s -u admin:'<비밀번호>' --cacert /data/cert/ca.crt \
+  https://${HARBOR_DOMAIN}/api/v2.0/projects | jq '.[].name'
+```
+
+기본으로 제공되는 `library` 프로젝트를 그대로 써도 됩니다.
+
+### 7-3. 이미지 이름 규칙
+
+```
+<Harbor주소>/<프로젝트>/<이미지이름>:<태그>
+```
+
+**프로젝트 계층이 반드시 하나 있어야 합니다.** `23.45.124.158/nginx:latest` 처럼 프로젝트를 빼면 push 가 실패합니다.
+
+### 7-4. 태그 후 push
+
+```bash
+# 로컬 이미지 확인
+docker images
+
+# 태그 (원본 이미지는 그대로 두고 이름표만 하나 더 붙는 것)
+docker tag nginx:1.27-alpine ${HARBOR_DOMAIN}/anotherclass/nginx:1.27-alpine
+
+# push
+docker push ${HARBOR_DOMAIN}/anotherclass/nginx:1.27-alpine
+```
+
+### 7-5. 확인
+
+웹 UI 의 프로젝트 > Repositories 에서 확인하거나 API 로 조회합니다.
+
+```bash
+# 저장소 목록
+curl -s -u admin:'<비밀번호>' --cacert /data/cert/ca.crt \
+  "https://${HARBOR_DOMAIN}/api/v2.0/projects/anotherclass/repositories" | jq '.[].name'
+
+# 태그(아티팩트) 목록
+curl -s -u admin:'<비밀번호>' --cacert /data/cert/ca.crt \
+  "https://${HARBOR_DOMAIN}/api/v2.0/projects/anotherclass/repositories/nginx/artifacts?with_tag=true" \
+  | jq '.[].tags[].name'
+```
+
+> 저장소 이름에 `/` 가 들어가면 API 경로에서 `%2F` 로 인코딩해야 합니다. (예: `app/backend` → `app%2Fbackend`)
+
+### 7-6. pull 되돌려 확인
+
+```bash
+docker rmi ${HARBOR_DOMAIN}/anotherclass/nginx:1.27-alpine
+docker pull ${HARBOR_DOMAIN}/anotherclass/nginx:1.27-alpine
+```
 
 ---
 
