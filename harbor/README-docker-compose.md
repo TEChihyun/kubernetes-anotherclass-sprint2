@@ -434,12 +434,74 @@ cd /opt/harbor-new && sudo ./install.sh --with-trivy
 | `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs proxy` 확인 (컨테이너 이름은 `nginx` 지만 **서비스명은 `proxy`**) |
 | `tls: failed to verify certificate: x509: certificate is valid for A, not B` | 인증서 SAN 이 실제 접속 주소와 다름. 12장 참고 — 서버 인증서를 올바른 CN/SAN 으로 재발급한 뒤 **`./prepare` 재실행**까지 해야 반영됨 |
 | 80/443 포트 바인딩 실패 | 다른 웹서버 점유. `sudo ss -tlnp \| grep -E ':80\|:443'` 로 확인 후 정지 |
-| `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락. push 하는 머신마다 필요 |
+| `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락, 또는 서버 인증서를 서명한 CA 와 클라이언트가 신뢰하는 CA 가 다름. 아래 "정밀 진단" 참고 |
 | `doesn't contain any IP SANs` | IP 로 접속 중인데 SAN 에 IP 없음. 2-3 의 `IP.1` 추가 후 재발급 |
 | `unauthorized: unauthorized to access repository` | 프로젝트 없음 또는 권한 없음. UI 에서 프로젝트 생성 |
 | push 시 `413 Request Entity Too Large` | 앞단 리버스 프록시의 body size 제한. `client_max_body_size 0;` 설정 |
 | harbor.yml 을 고쳤는데 반영 안 됨 | `./prepare` 재실행 필요 (9장 "설정 변경") |
 | 디스크가 꽉 참 | UI 의 `Administration > Garbage Collection` 실행 + 프로젝트 보존 정책(Tag Retention) 설정 |
+
+### `x509: certificate signed by unknown authority` 정밀 진단
+
+"CA 를 등록했는데도" 이 오류가 난다면, 대개 **서버가 내미는 인증서를 서명한 CA** 와 **클라이언트가 신뢰하는 CA** 가 서로 다른 것입니다. 인증서를 재발급하는 과정에서 CA(`ca.key`/`ca.crt`)까지 새로 만들면 흔히 발생합니다.
+
+아래 4개를 순서대로 확인하면 원인이 바로 나옵니다.
+
+```bash
+export HARBOR_HOST=23.45.124.158
+
+# ① 서버가 실제로 내미는 인증서의 발급자(issuer)
+openssl s_client -connect ${HARBOR_HOST}:443 </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -ext subjectAltName
+
+# ② 내가 가진 CA 의 subject 와 지문
+sudo openssl x509 -in /data/cert/ca.crt -noout -subject -fingerprint -sha256
+
+# ③ Docker 가 참조하는 CA 의 지문 (②와 같아야 함)
+sudo openssl x509 -in /etc/docker/certs.d/${HARBOR_HOST}/ca.crt -noout -subject -fingerprint -sha256
+
+# ④ 이 CA 로 서버 인증서가 실제 검증되는지
+openssl s_client -connect ${HARBOR_HOST}:443 -CAfile /data/cert/ca.crt </dev/null 2>&1 \
+  | grep -E "Verify return code"
+```
+
+- ④ 가 `Verify return code: 0 (ok)` 인데도 `docker login` 이 실패하면 → **Docker 쪽 경로 문제** (아래 원인 A/B)
+- ④ 가 `unable to get local issuer certificate` 등이면 → **CA 불일치** (원인 C)
+
+| 원인 | 확인 방법 | 해결 |
+|---|---|---|
+| **A. certs.d 디렉터리 이름이 접속 주소와 다름** | `ls /etc/docker/certs.d/` | 디렉터리명은 `docker login` 에 쓰는 문자열과 **정확히** 같아야 합니다. `23.45.124.158` 로 로그인하면 `/etc/docker/certs.d/23.45.124.158/`. 443 이 아닌 포트를 쓰면 `주소:포트` 로 |
+| **B. 파일명이 `ca.crt` 가 아님 / 내용이 CA 가 아님** | ③ 명령 실행 | 파일명은 반드시 `ca.crt`. 서버 인증서(`harbor.crt`)를 복사해 넣은 경우가 많은데, `-subject` 에 `CN=harbor-ca` 가 나와야 정상 |
+| **C. CA 를 다시 만들어 지문이 달라짐** | ②와 ③, 그리고 ①의 issuer 비교 | 아래 절차로 재배포 |
+| **D. OS 신뢰 저장소에 예전 CA 가 남음** | `ls /usr/local/share/ca-certificates/` | 예전 파일 삭제 후 `sudo update-ca-certificates --fresh` |
+
+**C/D 해결 (현재 CA 를 다시 배포)**
+
+```bash
+# Docker 용
+sudo mkdir -p /etc/docker/certs.d/${HARBOR_HOST}
+sudo cp /data/cert/ca.crt /etc/docker/certs.d/${HARBOR_HOST}/ca.crt
+
+# OS 신뢰 저장소 갱신 (예전 CA 제거 후 재등록)
+sudo rm -f /usr/local/share/ca-certificates/harbor-ca.crt
+sudo cp /data/cert/ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
+sudo update-ca-certificates --fresh
+
+sudo systemctl restart docker
+docker login ${HARBOR_HOST} -u admin
+```
+
+> 인증서를 다시 만들 때는 **CA 는 건드리지 말고 서버 인증서만 재발급**하세요(12장). CA 를 새로 만들면 이미 배포한 모든 클라이언트·노드에 다시 배포해야 합니다.
+
+### 로그인 계정
+
+초기 계정은 `admin` / `harbor.yml` 의 `harbor_admin_password` 값입니다(기본 `Harbor12345`). `admin/admin` 은 동작하지 않습니다.
+
+```bash
+grep -n "^harbor_admin_password:" /opt/harbor/harbor.yml
+```
+
+비밀번호를 잊었다면 UI 로그인 후 변경하거나, DB 에서 초기화해야 합니다(재설치가 더 빠릅니다).
 
 ### 로그 위치
 
