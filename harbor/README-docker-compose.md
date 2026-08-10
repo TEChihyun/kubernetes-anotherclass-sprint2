@@ -449,6 +449,133 @@ sudo ls /var/log/harbor/          # 컴포넌트별 로그 파일
 
 ---
 
+## 11. 공인 IP 에 노출하는 경우
+
+사설망(192.168.x.x)이 아니라 **인터넷에서 바로 닿는 공인 IP** 에 Harbor 를 올린다면, 값만 바꾸는 걸로 끝내면 안 됩니다. 컨테이너 레지스트리는 자동 스캐너의 단골 표적이고, 기본 계정이 뚫리면 이미지에 악성 레이어를 넣어 배포 파이프라인 전체가 오염됩니다.
+
+### 11-1. 내 IP 구성 먼저 확인
+
+```bash
+ip -4 addr show          # NIC 에 실제로 붙어 있는 주소
+curl -s https://ifconfig.me; echo    # 외부에서 보이는 주소
+```
+
+두 값이 다르면 클라우드(1:1 NAT) 환경입니다. 이때도 **`hostname` 에는 외부에서 보이는 공인 IP** 를 넣어야 하고, 클라우드 보안그룹에서 80/443 을 별도로 열어야 합니다.
+
+### 11-2. 설정값 (예: `23.45.124.158`)
+
+```bash
+export HARBOR_HOST=23.45.124.158
+```
+
+| 위치 | 값 |
+|---|---|
+| 인증서 CN | `CN=23.45.124.158` |
+| 인증서 SAN | `IP.1=23.45.124.158` (DNS 항목 불필요) |
+| `harbor.yml` | `hostname: 23.45.124.158` |
+| Docker CA 경로 | `/etc/docker/certs.d/23.45.124.158/ca.crt` |
+| 이미지 태그 | `23.45.124.158/library/nginx:1.27-alpine` |
+
+2단계 인증서 생성 시 `v3.ext` 의 `[alt_names]` 는 IP 만 넣으면 됩니다.
+
+```bash
+[alt_names]
+IP.1=23.45.124.158
+```
+
+> IP 로 접속할 때 SAN 에 `DNS.1` 만 있고 `IP.1` 이 없으면 `doesn't contain any IP SANs` 오류가 납니다.
+
+### 11-3. 설치 전에 반드시 바꿀 값
+
+`harbor.yml` 을 저장하기 **전에** 아래 두 개를 강한 값으로 교체하세요. `harbor_admin_password` 는 최초 설치 때만 반영되므로, 나중에 파일만 고쳐도 소용없습니다.
+
+```yaml
+harbor_admin_password: <최소 16자 랜덤 문자열>
+database:
+  password: <최소 16자 랜덤 문자열>
+```
+
+```bash
+# 랜덤 비밀번호 생성 예시
+openssl rand -base64 24
+```
+
+### 11-4. 설치 후 UI 에서 잠그기
+
+`Administration > Configuration` 에서:
+
+| 항목 | 설정 |
+|---|---|
+| Allow self-registration | **해제** (아무나 계정 생성 못 하도록) |
+| Project creation restriction | **Admin only** |
+| 기본 `library` 프로젝트 | Public 체크 **해제** (익명 pull 차단) |
+| Token expiration | 기본 30분 유지 또는 축소 |
+
+이미지를 주고받는 계정은 admin 대신 **프로젝트 로봇 계정(Robot Account)** 을 쓰고, 권한은 필요한 프로젝트의 pull/push 로만 제한하세요.
+
+### 11-5. 방화벽으로 접근 소스 제한
+
+가능하면 아무나 접속하지 못하게 소스 IP 를 제한하는 게 가장 효과적입니다. **SSH 규칙을 먼저 넣어야 접속이 끊기지 않습니다.**
+
+```bash
+sudo ufw allow 22/tcp                                    # 이걸 먼저!
+sudo ufw allow from <사무실공인IP>/32 to any port 443 proto tcp
+sudo ufw allow from <CI서버IP>/32   to any port 443 proto tcp
+sudo ufw default deny incoming
+sudo ufw enable
+sudo ufw status numbered
+```
+
+전체 공개가 불가피하다면 최소한 로그를 주기적으로 확인하세요.
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml logs core | grep -i "login\|401\|403"
+```
+
+### 11-6. 인증서 선택
+
+공인 IP 가 있다면 자체서명 말고 신뢰되는 인증서를 쓸 수 있습니다.
+
+| 방식 | 조건 | 장단점 |
+|---|---|---|
+| **자체서명 + IP SAN** (2단계) | 없음 | 가장 간단. 대신 **모든 클라이언트에 CA 배포 필요**, 브라우저 경고 |
+| **도메인 + Let's Encrypt** (권장) | 도메인 필요 | 90일 인증서, `certbot renew` 자동 갱신. CA 배포 불필요 |
+| **IP 인증서 + Let's Encrypt** | 도메인 없이 공인 IP만 | 2026년 1월 GA. 다만 **유효기간이 160시간(약 6일)** 이라 자동 갱신 파이프라인이 필수고, HTTP-01 검증이 Harbor 의 80 포트와 충돌해 손이 많이 갑니다 |
+
+도메인이 있다면 두 번째가 압도적으로 편합니다.
+
+```bash
+sudo apt-get install -y certbot
+sudo docker compose -f /opt/harbor/docker-compose.yml stop nginx   # 80 포트 비우기
+sudo certbot certonly --standalone -d harbor.example.com
+# /etc/letsencrypt/live/harbor.example.com/{fullchain.pem,privkey.pem}
+```
+
+`harbor.yml` 을 아래처럼 바꾸고 9장의 "설정 변경" 절차(`down -v` → `prepare` → `up -d`)를 수행합니다.
+
+```yaml
+hostname: harbor.example.com
+https:
+  port: 443
+  certificate: /etc/letsencrypt/live/harbor.example.com/fullchain.pem
+  private_key: /etc/letsencrypt/live/harbor.example.com/privkey.pem
+```
+
+갱신 후에는 nginx 컨테이너를 재시작해야 새 인증서가 적용됩니다.
+
+```bash
+sudo certbot renew --deploy-hook \
+  "docker compose -f /opt/harbor/docker-compose.yml restart nginx"
+```
+
+### 11-7. 공개 노출 시 추가 권장
+
+- Harbor 를 정기적으로 업그레이드 (레지스트리 CVE 는 자주 나옵니다)
+- `Administration > Garbage Collection` 과 Tag Retention 정책 설정 — 디스크가 꽉 차면 서비스가 멈춥니다
+- 가능하면 **VPN 또는 사설망 뒤로 옮기고**, 외부 접근이 필요한 CI 만 소스 IP 를 열어주는 구성
+
+---
+
 ## 완전 삭제
 
 ```bash
