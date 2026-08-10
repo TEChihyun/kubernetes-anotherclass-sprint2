@@ -821,6 +821,158 @@ docker push ${HARBOR_HOST}/library/nginx:1.27-alpine
 
 ---
 
+## 13. 포트 변경
+
+포트는 **`/opt/harbor/harbor.yml` 한 곳**에서만 정의합니다. `docker-compose.yml` 은 `prepare` 가 이 값으로 생성하므로 직접 고치지 마세요(재실행하면 덮어써집니다).
+
+```yaml
+# /opt/harbor/harbor.yml
+http:
+  port: 8080          # 호스트에 노출할 HTTP 포트
+
+https:
+  port: 8443          # 호스트에 노출할 HTTPS 포트
+  certificate: /data/cert/harbor.crt
+  private_key: /data/cert/harbor.key
+```
+
+컨테이너 내부는 항상 8080/8443 이고, 이 값이 **호스트 쪽 포트**로 매핑됩니다.
+
+```bash
+cd /opt/harbor
+sudo vi harbor.yml
+sudo docker compose down -v
+sudo ./prepare --with-trivy
+sudo docker compose up -d
+
+# 확인
+sudo ss -tlnp | grep -E ':8080|:8443'
+```
+
+### 포트를 바꾸면 함께 바뀌는 것
+
+| 항목 | 443 일 때 | 8443 으로 바꾸면 |
+|---|---|---|
+| 브라우저 | `https://23.45.124.158` | `https://23.45.124.158:8443` |
+| `docker login` | `docker login 23.45.124.158` | `docker login 23.45.124.158:8443` |
+| CA 경로 | `/etc/docker/certs.d/23.45.124.158/` | `/etc/docker/certs.d/23.45.124.158:8443/` |
+| 이미지 태그 | `23.45.124.158/proj/app:1.0` | `23.45.124.158:8443/proj/app:1.0` |
+| 방화벽 | 443 허용 | 8443 허용 |
+
+- **인증서는 다시 만들 필요 없습니다.** 포트는 인증서 검증 대상이 아닙니다(SAN 은 호스트명/IP 만 봄).
+- **`external_url` 도 설정할 필요 없습니다.** `prepare` 가 포트가 443/80 이 아니면 자동으로 `https://호스트:포트` 형태로 붙여줍니다. `external_url` 은 앞단에 별도 리버스 프록시/LB 를 두어 외부 주소가 다를 때만 씁니다.
+
+> 여러 사람이 같이 쓸 목적이라면 **443 을 그대로 두는 쪽을 권합니다.** 이미지 태그에 포트가 안 붙어서 짧고, 팀원 PC 의 CA 디렉터리 이름도 단순해집니다.
+
+---
+
+## 14. 같은 네트워크의 다른 사용자에게 개방하기
+
+Harbor 는 이미 `0.0.0.0` 에 바인딩되어 있어 서버 설정을 바꿀 것은 없습니다. 필요한 건 **① 네트워크 도달성 ② CA 배포 ③ 계정 발급** 세 가지입니다.
+
+### 14-1. 네트워크 도달성
+
+```bash
+# 모든 인터페이스에서 듣고 있는지 확인 (0.0.0.0:443 이어야 함)
+sudo ss -tlnp | grep -E ':443|:80'
+
+# 방화벽에 사내 대역 허용 (SSH 규칙 먼저!)
+sudo ufw allow 22/tcp
+sudo ufw allow from 192.168.0.0/24 to any port 443 proto tcp
+sudo ufw status numbered
+```
+
+클라우드 VM 이라면 **보안그룹/방화벽 규칙도 별도로** 열어야 합니다.
+
+임직원 PC 에서 확인:
+
+```bash
+# macOS / Linux
+curl -kI https://23.45.124.158
+
+# Windows PowerShell
+Test-NetConnection 23.45.124.158 -Port 443
+```
+
+### 14-2. CA 인증서 배포 (자체서명이면 필수)
+
+`ca.crt` 를 사내 공유 드라이브 등으로 배포합니다.
+
+> `ca.crt` 는 **공개해도 되는 파일**입니다. 절대 함께 배포하면 안 되는 것은 `ca.key`(CA 개인키)입니다. 이게 유출되면 누구나 우리 CA 이름으로 아무 인증서나 만들 수 있습니다.
+
+**Linux**
+
+```bash
+sudo mkdir -p /etc/docker/certs.d/23.45.124.158
+sudo cp ca.crt /etc/docker/certs.d/23.45.124.158/ca.crt
+
+sudo cp ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
+sudo update-ca-certificates
+```
+
+**macOS**
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain ca.crt
+# 이후 Docker Desktop 재시작
+```
+
+**Windows** (관리자 PowerShell)
+
+```powershell
+certutil -addstore -f "ROOT" ca.crt
+# 이후 Docker Desktop 재시작
+```
+
+브라우저 경고도 이 작업으로 함께 사라집니다.
+
+각 PC 에서 확인:
+
+```bash
+docker login 23.45.124.158 -u <본인계정>
+```
+
+### 14-3. 사용자 계정 발급
+
+**admin 계정을 공유하지 마세요.** 사람마다 계정을 만들고 프로젝트 단위로 권한을 줍니다.
+
+1. `Administration > Users > NEW USER` 로 계정 생성
+2. `Projects > 프로젝트 > Members > + USER` 로 멤버 추가하고 역할 지정
+
+| 역할 | 권한 |
+|---|---|
+| Limited Guest | 자기가 올린 것만 pull |
+| Guest | pull |
+| Developer | pull + push |
+| Maintainer | Developer + 스캔/태그 삭제 |
+| Project Admin | 멤버 관리까지 |
+
+- 개발자에게는 보통 **Developer**, 배포만 하는 쪽은 **Guest** 면 충분합니다.
+- Jenkins 같은 CI 는 사람 계정 대신 **Robot Account** (`Projects > 프로젝트 > Robot Accounts`) 를 쓰세요. 권한을 프로젝트/동작 단위로 좁힐 수 있고 사람 퇴사와 무관해집니다.
+- 인원이 많으면 `Administration > Configuration > Authentication` 에서 **LDAP/AD 또는 OIDC 연동**이 훨씬 편합니다.
+- `Allow self-registration` 은 꺼두고 admin 이 발급하는 방식을 권합니다(11-4).
+
+### 14-4. IP 대신 이름으로 접속하게 하려면
+
+IP 를 그대로 안내해도 되지만, 서버 주소가 바뀌면 모든 PC 의 CA 디렉터리와 이미지 태그를 고쳐야 합니다. 사내 DNS 에 이름을 하나 등록해 두는 편이 낫습니다.
+
+```
+harbor.mycompany.local  →  23.45.124.158
+```
+
+이때는 인증서 SAN 에 그 이름을 넣어 **서버 인증서를 재발급**해야 합니다(12장 절차, CA 는 그대로 재사용).
+
+```bash
+[alt_names]
+DNS.1=harbor.mycompany.local
+IP.1=23.45.124.158
+```
+
+DNS 와 IP 를 모두 SAN 에 넣어 두면 두 방식 다 동작합니다.
+
+---
+
 ## 완전 삭제
 
 ```bash
