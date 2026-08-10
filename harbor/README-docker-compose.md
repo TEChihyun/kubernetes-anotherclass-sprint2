@@ -345,7 +345,7 @@ cd /opt/harbor
 # 상태 / 로그
 sudo docker compose ps
 sudo docker compose logs -f core
-sudo docker compose logs -f nginx
+sudo docker compose logs -f proxy      # nginx 는 container_name, 서비스명은 proxy
 
 # 정지 / 기동
 sudo docker compose stop
@@ -431,7 +431,8 @@ cd /opt/harbor-new && sudo ./install.sh --with-trivy
 | Compose 버전이 v5.x 로 나옴 | 정상입니다. installer 의 `check_dockercompose` 는 `docker compose version` 이 성공하기만 하면 되고 상한 버전 검사가 없습니다. Harbor 가 생성하는 compose 파일도 최상위 `version:` 키 없이 `services:` 로 시작하는 최신 문법이라 v5 와 호환됩니다 |
 | `--with-notary` / `--with-chartmuseum` 에러 | 제거된 옵션. `--with-trivy` 만 사용 |
 | `harbor-db` 가 계속 재시작 | `/data/database` 권한/잔여 데이터 문제. 재설치 시 `sudo rm -rf /data/database` (데이터 삭제 주의) |
-| `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs nginx` 확인 |
+| `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs proxy` 확인 (컨테이너 이름은 `nginx` 지만 **서비스명은 `proxy`**) |
+| `tls: failed to verify certificate: x509: certificate is valid for A, not B` | 인증서 SAN 이 실제 접속 주소와 다름. 12장 참고 — 서버 인증서를 올바른 CN/SAN 으로 재발급한 뒤 **`./prepare` 재실행**까지 해야 반영됨 |
 | 80/443 포트 바인딩 실패 | 다른 웹서버 점유. `sudo ss -tlnp \| grep -E ':80\|:443'` 로 확인 후 정지 |
 | `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락. push 하는 머신마다 필요 |
 | `doesn't contain any IP SANs` | IP 로 접속 중인데 SAN 에 IP 없음. 2-3 의 `IP.1` 추가 후 재발급 |
@@ -565,7 +566,7 @@ https:
 
 ```bash
 sudo certbot renew --deploy-hook \
-  "docker compose -f /opt/harbor/docker-compose.yml restart nginx"
+  "docker compose -f /opt/harbor/docker-compose.yml restart proxy"
 ```
 
 ### 11-7. 공개 노출 시 추가 권장
@@ -573,6 +574,88 @@ sudo certbot renew --deploy-hook \
 - Harbor 를 정기적으로 업그레이드 (레지스트리 CVE 는 자주 나옵니다)
 - `Administration > Garbage Collection` 과 Tag Retention 정책 설정 — 디스크가 꽉 차면 서비스가 멈춥니다
 - 가능하면 **VPN 또는 사설망 뒤로 옮기고**, 외부 접근이 필요한 CI 만 소스 IP 를 열어주는 구성
+
+---
+
+## 12. 접속 주소(hostname / IP)를 바꿀 때
+
+이미 설치한 Harbor 의 주소를 바꾸면 아래 오류가 납니다.
+
+```
+tls: failed to verify certificate: x509: certificate is valid for 192.168.0.40, not 23.45.124.158
+```
+
+인증서 SAN 에 새 주소가 없어서 나는 것이고, **CA 는 그대로 두고 서버 인증서만 재발급**하면 됩니다. CA 가 바뀌지 않으므로 이미 `ca.crt` 를 배포해 둔 클라이언트는 다시 손댈 필요가 없습니다.
+
+```bash
+export HARBOR_HOST=23.45.124.158
+cd /data/cert
+
+# 12-1. 기존 CA(ca.key, ca.crt)를 재사용해 서버 인증서만 다시 발급
+sudo openssl genrsa -out harbor.key 4096
+sudo openssl req -sha512 -new \
+  -key harbor.key -out harbor.csr \
+  -subj "/C=KR/ST=Seoul/L=Seoul/O=anotherclass/OU=devops/CN=${HARBOR_HOST}"
+
+sudo tee v3.ext > /dev/null <<EOF
+authorityKeyIdentifier=keyid,issuer
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,nonRepudiation,keyEncipherment,dataEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=@alt_names
+
+[alt_names]
+IP.1=${HARBOR_HOST}
+EOF
+
+sudo openssl x509 -req -sha512 -days 3650 \
+  -extfile v3.ext \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -in harbor.csr -out harbor.crt
+
+# 새 주소가 SAN 에 들어갔는지 확인
+sudo openssl x509 -in harbor.crt -noout -text | grep -A1 "Subject Alternative Name"
+```
+
+```bash
+# 12-2. harbor.yml 의 hostname 변경
+sudo sed -i "s|^hostname: .*|hostname: ${HARBOR_HOST}|" /opt/harbor/harbor.yml
+grep -n "^hostname:" /opt/harbor/harbor.yml
+```
+
+```bash
+# 12-3. prepare 재실행 후 재기동  ← 이 단계를 빠뜨리면 반영되지 않음
+cd /opt/harbor
+sudo docker compose down -v
+sudo ./prepare --with-trivy
+sudo docker compose up -d
+```
+
+> nginx 컨테이너는 `harbor.yml` 의 인증서 경로를 직접 읽지 않고 `prepare` 가 복사해 둔 `/data/secret/cert/` 를 봅니다. 그래서 `/data/cert/harbor.crt` 만 교체하면 예전 인증서가 계속 나옵니다.
+> `down -v` 는 익명 볼륨만 지웁니다. Harbor 데이터는 `/data` 바인드 마운트에 있어 안전합니다(공식 재설정 절차와 동일).
+
+```bash
+# 12-4. 실제로 어떤 인증서가 서비스되는지 확인
+openssl s_client -connect ${HARBOR_HOST}:443 </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -ext subjectAltName
+```
+
+```bash
+# 12-5. Docker 클라이언트의 CA 경로를 새 주소로 (디렉터리 이름 = 접속 주소)
+sudo mkdir -p /etc/docker/certs.d/${HARBOR_HOST}
+sudo cp /data/cert/ca.crt /etc/docker/certs.d/${HARBOR_HOST}/ca.crt
+sudo rm -rf /etc/docker/certs.d/192.168.0.40 /etc/docker/certs.d/harbor.local   # 예전 항목 정리
+sudo systemctl restart docker
+
+docker login ${HARBOR_HOST} -u admin
+```
+
+이미지 태그의 레지스트리 주소도 새 주소로 바꿔야 합니다.
+
+```bash
+docker tag  nginx:1.27-alpine ${HARBOR_HOST}/library/nginx:1.27-alpine
+docker push ${HARBOR_HOST}/library/nginx:1.27-alpine
+```
 
 ---
 
