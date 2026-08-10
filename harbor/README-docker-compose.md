@@ -999,6 +999,82 @@ DNS 와 IP 를 모두 SAN 에 넣어 두면 두 방식 다 동작합니다.
 
 ---
 
+## 15. 취약점 스캔 (Trivy)
+
+### 15-1. Harbor 의 Trivy 는 호스트의 trivy CLI 와 무관합니다
+
+Harbor 는 `trivy-adapter` **컨테이너**로 스캔합니다. 호스트에 `trivy` 명령을 설치했는지 여부는 전혀 영향이 없습니다.
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml ps | grep trivy
+```
+
+`trivy-adapter` 가 목록에 없다면 설치 시 `--with-trivy` 를 빠뜨린 것입니다.
+
+```bash
+cd /opt/harbor
+sudo docker compose down
+sudo ./prepare --with-trivy
+sudo docker compose up -d
+```
+
+UI 의 `Administration > Interrogation Services > Scanners` 에 **Trivy** 가 `Default` / `Healthy` 로 등록되어 있어야 합니다.
+
+### 15-2. "취약점이 스캔되지 않았음(Not Scanned)" 은 오류가 아닙니다
+
+**Harbor 는 push 시 자동으로 스캔하지 않습니다.** 기본값이 "아직 스캔하지 않음" 이므로, 스캔을 명시적으로 실행해야 결과가 나옵니다.
+
+| 방법 | 위치 |
+|---|---|
+| 수동 스캔 | 프로젝트 > 저장소 > 아티팩트 선택 > `SCAN` |
+| push 시 자동 스캔 | `Projects > 프로젝트 > Configuration > Automatically scan images on push` |
+| 전체 스캔 / 스케줄 | `Administration > Interrogation Services > Vulnerability` > `SCAN NOW` 또는 스케줄 지정 |
+
+> 자동 스캔 옵션은 **이후에 push 되는 이미지에만** 적용됩니다. 기존 이미지는 전체 스캔을 한 번 돌려야 합니다.
+
+API 로 실행하려면:
+
+```bash
+curl -u admin:'<PW>' --cacert /data/cert/ca.crt -X POST \
+  "https://${HARBOR_DOMAIN}/api/v2.0/projects/anotherclass/repositories/myapp/artifacts/1.0/scan"
+
+curl -s -u admin:'<PW>' --cacert /data/cert/ca.crt \
+  "https://${HARBOR_DOMAIN}/api/v2.0/projects/anotherclass/repositories/myapp/artifacts/1.0?with_scan_overview=true" \
+  | jq '.scan_overview'
+```
+
+### 15-3. 스캔이 실패할 때
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml logs trivy-adapter --tail=100
+```
+
+| 로그 | 원인 / 해결 |
+|---|---|
+| `failed to download vulnerability DB` | `ghcr.io` 접근 차단. 방화벽/프록시 확인 |
+| `TOOMANYREQUESTS` | GitHub 익명 요청 한도(시간당 60회) 초과. `harbor.yml` 에 `trivy.github_token` 설정 시 5000회로 상향 |
+| 스캔이 계속 진행 중 | 큰 이미지에서 `trivy.timeout`(기본 `5m0s`) 초과. 값을 늘림(상한 30분) |
+| OOMKilled | 메모리 부족. 노드 메모리 증설 또는 `trivy.enabled: false` |
+
+폐쇄망이라면 DB 를 수동 배치하고 갱신을 끕니다.
+
+```yaml
+trivy:
+  skip_update: true
+  skip_java_db_update: true
+  offline_scan: true
+```
+
+설정 변경 후에는 항상 `down -v` → `./prepare --with-trivy` → `up -d` 를 수행해야 반영됩니다.
+
+### 15-4. 로컬 `trivy` CLI 결과와 개수가 다른 이유
+
+- 취약점 DB 스냅샷 시점이 서로 다름
+- Harbor 기본값은 `security_check: vuln` — secret/misconfiguration 검사 미포함
+- `ignore_unfixed: true` 로 두면 패치가 없는 취약점은 표시되지 않음
+
+---
+
 ## 완전 삭제
 
 ```bash
