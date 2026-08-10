@@ -37,7 +37,10 @@ export HARBOR_DOMAIN=harbor.local
 
 ## 1. Docker Engine + Compose plugin 설치
 
-Harbor installer 는 Docker 20.10 이상, Docker Compose v2(또는 docker-compose 1.18+)를 요구합니다.
+Harbor installer 는 Docker 20.10 이상, Docker Compose plugin(`docker compose`)을 요구합니다.
+
+> **Compose 버전 표기 주의**: Docker Compose 는 v2 다음에 **v5 로 건너뛰었습니다.** 레거시 *compose 파일 포맷* 버전(`version: "2"`, `version: "3"`)과 혼동되는 것을 피하려고 3·4 를 건너뛴 것이라, `v5.3.1` 같은 버전이 나와도 정상입니다.
+> 독립 실행형 v1 바이너리(`docker-compose`)는 2025년 4월에 완전히 제거되었으므로, 반드시 plugin 방식(`docker compose`, 하이픈 없음)을 쓰세요.
 
 ```bash
 sudo apt-get update
@@ -62,7 +65,7 @@ sudo usermod -aG docker $USER && newgrp docker
 
 # 확인
 docker version
-docker compose version      # v2.x 여야 함
+docker compose version      # v2.x 이상. 현재는 v5.x 가 나옵니다 (v3/v4 는 건너뛴 버전)
 ```
 
 `/etc/hosts` 에 도메인을 등록합니다.
@@ -425,6 +428,7 @@ cd /opt/harbor-new && sudo ./install.sh --with-trivy
 |---|---|
 | `./install.sh` 가 hostname 관련 에러 | `harbor.yml` 의 `hostname` 이 `localhost`/`127.0.0.1`. 실제 접속 주소로 변경 |
 | `Need to install docker-compose...` | `docker-compose-plugin` 미설치. `docker compose version` 확인 |
+| Compose 버전이 v5.x 로 나옴 | 정상입니다. installer 의 `check_dockercompose` 는 `docker compose version` 이 성공하기만 하면 되고 상한 버전 검사가 없습니다. Harbor 가 생성하는 compose 파일도 최상위 `version:` 키 없이 `services:` 로 시작하는 최신 문법이라 v5 와 호환됩니다 |
 | `--with-notary` / `--with-chartmuseum` 에러 | 제거된 옵션. `--with-trivy` 만 사용 |
 | `harbor-db` 가 계속 재시작 | `/data/database` 권한/잔여 데이터 문제. 재설치 시 `sudo rm -rf /data/database` (데이터 삭제 주의) |
 | `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs nginx` 확인 |
