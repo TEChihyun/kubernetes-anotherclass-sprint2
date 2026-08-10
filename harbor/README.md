@@ -799,6 +799,66 @@ externalURL: https://harbor.local
 | 접근 계정 | admin | 프로젝트별 Robot Account + OIDC/LDAP 연동 |
 | 노드 | 단일 노드 | 컨트롤플레인 3대 + 워커 |
 
+## 부록 D. 쿠버네티스 설치 되돌리기 (제거)
+
+설치를 중단했거나 compose 방식([README-docker-compose.md](./README-docker-compose.md))으로 갈아탈 때, 노드를 설치 전 상태로 되돌리는 절차입니다.
+`apt-get update` 에서 `pkgs.k8s.io` 를 못 받아 오는 에러도 이걸로 사라집니다.
+
+```bash
+# D-1. 클러스터 초기화 흔적 제거 (kubeadm init 을 실행한 적 있다면)
+sudo kubeadm reset -f --cri-socket=unix:///run/containerd/containerd.sock || true
+
+# D-2. 패키지 제거
+sudo systemctl stop kubelet 2>/dev/null || true
+sudo apt-mark unhold kubelet kubeadm kubectl 2>/dev/null || true
+sudo apt-get purge -y kubeadm kubectl kubelet kubernetes-cni cri-tools
+sudo apt-get autoremove -y
+
+# D-3. apt 저장소 제거 ← apt-get update 에러의 직접 원인
+sudo rm -f /etc/apt/sources.list.d/kubernetes.list
+sudo rm -f /etc/apt/sources.list.d/kubernetes.sources
+sudo rm -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+# 남아 있는 항목이 없는지 확인 (출력이 없어야 정상)
+grep -rn "kubernetes\|pkgs.k8s.io" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
+
+# D-4. 캐시 정리 후 확인
+sudo rm -rf /var/lib/apt/lists/*
+sudo apt-get update          # 에러 없이 끝나야 함
+
+# D-5. 설정/데이터 잔재 삭제
+sudo rm -rf /etc/kubernetes /var/lib/etcd /var/lib/kubelet \
+            /etc/cni/net.d /var/lib/cni /opt/cni /var/run/kubernetes
+rm -rf $HOME/.kube
+
+# D-6. CNI 가 만든 가상 인터페이스 제거 (Calico/Flannel 설치까지 갔다면)
+for i in cni0 flannel.1 vxlan.calico tunl0 kube-ipvs0; do
+  sudo ip link delete $i 2>/dev/null || true
+done
+
+# D-7. 1단계에서 넣은 커널 설정 되돌리기 (선택)
+sudo rm -f /etc/modules-load.d/k8s.conf /etc/sysctl.d/k8s.conf
+sudo sysctl --system
+# swap 을 다시 쓰려면
+sudo systemctl unmask swap.target
+sudo sed -i '/[[:space:]]swap[[:space:]]/ s/^#//' /etc/fstab
+sudo swapon -a
+```
+
+**주의사항**
+
+- `containerd.io` 는 **지우지 마세요.** Docker Engine 이 이 패키지에 의존하므로, 제거하면 compose 방식 Harbor 까지 같이 죽습니다.
+- `net.ipv4.ip_forward = 1` 은 Docker 도 사용합니다. D-7 을 실행했다면 Docker 컨테이너의 외부 통신이 되는지 확인하세요.
+- iptables 규칙을 강제로 비우는 명령(`iptables -F` 등)은 **Docker 의 NAT 규칙까지 지웁니다.** 꼭 필요하면 실행 후 `sudo systemctl restart docker` 로 복구하세요. 보통은 D-1 의 `kubeadm reset` 만으로 충분합니다.
+
+**확인**
+
+```bash
+sudo apt-get update            # kubernetes 관련 에러 없음
+which kubeadm kubelet kubectl  # 아무것도 출력되지 않음
+docker ps                      # Docker 는 정상 동작
+```
+
 ---
 
 ## 전체 순서 요약 (체크리스트)
