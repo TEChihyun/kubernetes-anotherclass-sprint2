@@ -898,7 +898,14 @@ Test-NetConnection 23.45.124.158 -Port 443
 
 `ca.crt` 를 사내 공유 드라이브 등으로 배포합니다.
 
-> `ca.crt` 는 **공개해도 되는 파일**입니다. 절대 함께 배포하면 안 되는 것은 `ca.key`(CA 개인키)입니다. 이게 유출되면 누구나 우리 CA 이름으로 아무 인증서나 만들 수 있습니다.
+배포해야 하는 것은 **`ca.crt` 하나뿐**입니다. TLS 핸드셰이크에서 서버가 자기 인증서(`harbor.crt`)를 매번 클라이언트로 보내주기 때문에, 클라이언트는 그것이 신뢰하는 CA 로 서명되었는지만 확인하면 됩니다.
+
+| 파일 | 배포 | 설명 |
+|---|---|---|
+| `ca.crt` | **배포 O** | 클라이언트가 서버 인증서 검증에 사용. 공개해도 안전 |
+| `harbor.crt` | 불필요 | 서버가 핸드셰이크 때 자동 전송 |
+| `harbor.key` | **절대 금지** | 서버 개인키. 유출 시 트래픽 복호화·서버 위장 가능 |
+| `ca.key` | **절대 금지** | CA 개인키. 유출 시 우리 CA 이름으로 아무 인증서나 위조 가능 |
 
 **Linux**
 
@@ -932,6 +939,25 @@ certutil -addstore -f "ROOT" ca.crt
 ```bash
 docker login 23.45.124.158 -u <본인계정>
 ```
+
+### 14-2-1. 오류 메시지로 어느 단계에서 막혔는지 구분하기
+
+연결은 `TCP → TLS 핸드셰이크 → 인증서 검증 → 로그인 인증` 순서로 진행됩니다. 메시지를 보면 어느 단계인지 바로 알 수 있습니다.
+
+```bash
+nc -zv <주소> 443            # TCP 까지만 확인
+curl -vI https://<주소>      # TLS·인증서까지 확인
+```
+
+| 메시지 | 막힌 단계 | 확인할 것 |
+|---|---|---|
+| `connection refused` | TCP | 포트에 리스닝이 없음. **인증서와 무관합니다.** 서버에서 `docker compose ps` 와 `ss -tlnp` 로 실제 포트 확인. `harbor.yml` 의 포트를 바꿨다면 클라이언트 주소에도 포트를 붙여야 함 |
+| `connection timed out` | TCP | 방화벽 DROP(ufw 허용 대역, 클라우드 보안그룹) 또는 라우팅 |
+| `x509: certificate signed by unknown authority` | 인증서 검증 | CA 미배포/불일치 (10장 정밀 진단) |
+| `x509: certificate is valid for A, not B` | 인증서 검증 | SAN 불일치 (12장) |
+| `unauthorized` / `no basic auth credentials` | 인증 | 계정·권한 또는 자격증명 전달 문제 (10장) |
+
+즉 **CA 를 배포한 뒤에 `connection refused` 가 뜬다면, 그것은 CA 작업과 관련 없는 별개의 네트워크 문제**입니다.
 
 ### 14-3. 사용자 계정 발급
 
