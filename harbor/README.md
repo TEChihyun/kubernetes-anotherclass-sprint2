@@ -4,6 +4,8 @@ Ubuntu 24.04 LTS 에 kubeadm 으로 쿠버네티스를 새로 설치하고, 그 
 OS 설치 직후 상태에서 시작해서, 마지막에는 `docker push harbor.local:30003/...` 와 쿠버네티스 Pod 의 이미지 Pull 까지 동작하는 것을 목표로 합니다.
 
 > 기준일: 2026-08 / 아래 버전은 그대로 붙여넣어도 동작하도록 고정(pin)해 두었습니다.
+>
+> 쿠버네티스 없이 **docker compose 로만** Harbor 를 띄우고 싶다면 [README-docker-compose.md](./README-docker-compose.md) 를 보세요. 그쪽이 Harbor 공식 표준 설치 방식이라 훨씬 간단합니다.
 
 | 구성요소 | 버전 | 비고 |
 |---|---|---|

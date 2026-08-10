@@ -1,0 +1,461 @@
+# Ubuntu 24.04 + Docker Compose 로 Harbor 구축하기
+
+Harbor 는 **docker compose 설치가 공식 표준 방식**입니다. `goharbor/harbor` 릴리즈에 들어 있는 installer(`install.sh`)가 `docker-compose.yml` 을 생성해서 컨테이너를 띄우는 구조예요.
+쿠버네티스에 올리는 방법은 [README.md](./README.md) 를 참고하세요.
+
+> 기준일: 2026-08 / Harbor **v2.15.2**
+
+## 어떤 방식을 고를까
+
+| | docker compose (이 문서) | Kubernetes + Helm ([README.md](./README.md)) |
+|---|---|---|
+| 설치 난이도 | 쉬움 (30분) | 어려움 (클러스터부터 구축) |
+| 공식 지원 | 표준 설치 방식 | 공식 Helm 차트 |
+| 고가용성 | 불가 (단일 호스트) | 가능 (replica 확장) |
+| 자원 사용 | 적음 | 많음 |
+| 업그레이드 | 수동(내려받기 → migrate → 재기동) | `helm upgrade` |
+| 적합한 경우 | 실습, 소규모 팀, **레지스트리 전용 서버** | 운영, 클러스터에 이미 다 얹는 경우 |
+
+> 실무에서는 **레지스트리를 쓰는 클러스터와 분리된 별도 호스트에 compose 로 두는 구성**이 흔합니다. 클러스터를 재구축해도 이미지가 날아가지 않기 때문입니다.
+
+## 사양
+
+| 구분 | 최소 | 권장 |
+|---|---|---|
+| vCPU | 2 | 4 |
+| RAM | 4 GB | 8 GB |
+| Disk | 40 GB | 160 GB 이상 (이미지 저장 공간) |
+
+이 문서는 호스트 IP `192.168.0.40`, 도메인 `harbor.local` 을 가정합니다.
+
+```bash
+export NODE_IP=192.168.0.40
+export HARBOR_DOMAIN=harbor.local
+```
+
+---
+
+## 1. Docker Engine + Compose plugin 설치
+
+Harbor installer 는 Docker 20.10 이상, Docker Compose v2(또는 docker-compose 1.18+)를 요구합니다.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl gnupg openssl
+
+# Docker 공식 apt 저장소
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | \
+  sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+sudo chmod a+r /etc/apt/keyrings/docker.gpg
+
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
+https://download.docker.com/linux/ubuntu noble stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io \
+                        docker-buildx-plugin docker-compose-plugin
+
+sudo systemctl enable --now docker
+sudo usermod -aG docker $USER && newgrp docker
+
+# 확인
+docker version
+docker compose version      # v2.x 여야 함
+```
+
+`/etc/hosts` 에 도메인을 등록합니다.
+
+```bash
+echo "${NODE_IP} ${HARBOR_DOMAIN}" | sudo tee -a /etc/hosts
+```
+
+방화벽을 쓴다면 80/443 을 엽니다.
+
+```bash
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+```
+
+---
+
+## 2. TLS 인증서 생성
+
+쿠버네티스 편과 동일하게 자체서명 CA 를 만듭니다. (공인 도메인이 있으면 Let's Encrypt 인증서를 쓰고 이 단계를 건너뛰세요)
+
+```bash
+sudo mkdir -p /data/cert && cd /data/cert
+
+# 2-1. CA
+sudo openssl genrsa -out ca.key 4096
+sudo openssl req -x509 -new -nodes -sha512 -days 3650 \
+  -key ca.key -out ca.crt \
+  -subj "/C=KR/ST=Seoul/L=Seoul/O=anotherclass/OU=devops/CN=harbor-ca"
+
+# 2-2. 서버 키 / CSR
+sudo openssl genrsa -out harbor.key 4096
+sudo openssl req -sha512 -new \
+  -key harbor.key -out harbor.csr \
+  -subj "/C=KR/ST=Seoul/L=Seoul/O=anotherclass/OU=devops/CN=${HARBOR_DOMAIN}"
+
+# 2-3. SAN 확장
+sudo tee v3.ext > /dev/null <<EOF
+authorityKeyIdentifier=keyid,issuer
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,nonRepudiation,keyEncipherment,dataEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=@alt_names
+
+[alt_names]
+DNS.1=${HARBOR_DOMAIN}
+IP.1=${NODE_IP}
+EOF
+
+# 2-4. 서버 인증서 발급
+sudo openssl x509 -req -sha512 -days 3650 \
+  -extfile v3.ext \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -in harbor.csr -out harbor.crt
+
+# 확인
+sudo openssl x509 -in harbor.crt -noout -text | grep -A1 "Subject Alternative Name"
+```
+
+---
+
+## 3. Harbor installer 내려받기
+
+**offline installer** 는 컨테이너 이미지까지 포함(약 800MB)해서 폐쇄망에서도 설치됩니다. 인터넷이 되는 환경이면 online 이 가볍습니다.
+
+```bash
+cd /opt
+sudo curl -LO https://github.com/goharbor/harbor/releases/download/v2.15.2/harbor-offline-installer-v2.15.2.tgz
+sudo tar xzvf harbor-offline-installer-v2.15.2.tgz
+cd /opt/harbor
+ls
+# common.sh  harbor.v2.15.2.tar.gz  harbor.yml.tmpl  install.sh  prepare  LICENSE
+```
+
+online installer 를 쓰려면 파일명만 바꾸면 됩니다.
+
+```bash
+sudo curl -LO https://github.com/goharbor/harbor/releases/download/v2.15.2/harbor-online-installer-v2.15.2.tgz
+```
+
+---
+
+## 4. harbor.yml 작성
+
+`harbor.yml.tmpl` 을 복사해서 편집합니다.
+
+```bash
+cd /opt/harbor
+sudo cp harbor.yml.tmpl harbor.yml
+sudo vi harbor.yml
+```
+
+최소한 아래 4곳을 고칩니다.
+
+```yaml
+# 1) 접속 도메인 (localhost / 127.0.0.1 은 사용 불가)
+hostname: harbor.local
+
+http:
+  port: 80
+
+# 2) 인증서 경로
+https:
+  port: 443
+  certificate: /data/cert/harbor.crt
+  private_key: /data/cert/harbor.key
+
+# 3) 최초 admin 비밀번호 (설치 후 UI 에서 변경)
+harbor_admin_password: Harbor12345
+
+database:
+  password: root123          # 운영에서는 반드시 변경
+  max_idle_conns: 100
+  max_open_conns: 900
+
+# 4) 데이터 저장 경로 (이미지 실데이터가 여기 쌓임)
+data_volume: /data
+
+trivy:
+  ignore_unfixed: false
+  skip_update: false
+  offline_scan: false
+  security_check: vuln
+
+log:
+  level: info
+  local:
+    rotate_count: 50
+    rotate_size: 200M
+    location: /var/log/harbor
+
+_version: 2.15.0
+```
+
+주의할 점 몇 가지:
+
+- `hostname` 은 **클라이언트가 접속할 이름**이어야 합니다. `localhost` 나 `127.0.0.1` 을 넣으면 installer 가 거부합니다.
+- HTTPS 를 안 쓰려면 `https:` 블록 전체를 주석 처리하면 되지만, 그러면 모든 docker 클라이언트에 `insecure-registries` 설정이 필요해 권장하지 않습니다.
+- 앞단에 별도 리버스 프록시(L7 LB 등)를 둔다면 `external_url` 을 설정하세요. 이 값이 있으면 `hostname` 은 무시됩니다.
+- `data_volume` 은 디스크 여유가 큰 경로로 잡으세요. 별도 디스크를 마운트하는 걸 권장합니다.
+
+---
+
+## 5. 설치 실행
+
+```bash
+cd /opt/harbor
+sudo ./install.sh --with-trivy
+```
+
+- `--with-trivy` : 이미지 취약점 스캐너 포함. 메모리 4GB 미만이면 빼세요.
+- `--with-notary`, `--with-chartmuseum` 은 **제거된 옵션**입니다. 오래된 블로그를 보고 넣으면 설치가 실패합니다.
+
+내부적으로 이런 순서로 진행됩니다.
+
+```
+docker / docker compose 설치 확인
+→ harbor.v2.15.2.tar.gz 이미지 로드
+→ ./prepare 실행 (harbor.yml → docker-compose.yml + common/config/* 생성)
+→ docker compose up -d
+```
+
+마지막에 `----Harbor has been installed and started successfully.----` 가 나오면 성공입니다.
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml ps
+```
+
+정상이면 아래 컨테이너들이 뜹니다.
+
+```
+NAME                STATUS
+harbor-core         Up (healthy)
+harbor-db           Up (healthy)
+harbor-jobservice   Up (healthy)
+harbor-log          Up (healthy)
+harbor-portal       Up (healthy)
+nginx               Up (healthy)
+redis               Up (healthy)
+registry            Up (healthy)
+registryctl         Up (healthy)
+trivy-adapter       Up (healthy)
+```
+
+---
+
+## 6. 접속 확인
+
+접속할 PC 의 hosts 파일에 도메인을 등록합니다.
+
+- Windows: `C:\Windows\System32\drivers\etc\hosts`
+- macOS/Linux: `/etc/hosts`
+
+```
+192.168.0.40  harbor.local
+```
+
+브라우저에서 `https://harbor.local` 접속 → `admin` / `Harbor12345` 로 로그인 → **비밀번호 변경**.
+
+서버에서 CLI 로 확인:
+
+```bash
+curl -I --cacert /data/cert/ca.crt https://${HARBOR_DOMAIN}/api/v2.0/systeminfo
+```
+
+---
+
+## 7. CA 신뢰 등록 후 push / pull
+
+자체서명 인증서이므로 **이미지를 주고받을 모든 머신**에 CA 를 등록해야 합니다. 안 하면 `x509: certificate signed by unknown authority` 가 납니다.
+
+```bash
+# Docker 용 (디렉터리 이름 = 레지스트리 주소, 포트가 443 이 아니면 포트까지 포함)
+sudo mkdir -p /etc/docker/certs.d/${HARBOR_DOMAIN}
+sudo cp /data/cert/ca.crt /etc/docker/certs.d/${HARBOR_DOMAIN}/ca.crt
+sudo systemctl restart docker
+
+# OS 신뢰 저장소에도 등록 (containerd, curl, 각종 도구가 함께 신뢰)
+sudo cp /data/cert/ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
+sudo update-ca-certificates
+```
+
+push 테스트:
+
+```bash
+docker login ${HARBOR_DOMAIN} -u admin -p 'Harbor12345'
+
+docker pull nginx:1.27-alpine
+docker tag  nginx:1.27-alpine ${HARBOR_DOMAIN}/library/nginx:1.27-alpine
+docker push ${HARBOR_DOMAIN}/library/nginx:1.27-alpine
+```
+
+웹 UI 의 `library` 프로젝트에 이미지가 보이면 성공입니다.
+
+---
+
+## 8. 쿠버네티스 클러스터에서 이 Harbor 쓰기
+
+compose 로 띄운 Harbor 를 별도 호스트의 쿠버네티스에서 쓰는 경우입니다.
+
+```bash
+# (모든 워커 노드에서) CA 등록 + 호스트명 해석
+sudo scp/cp ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
+sudo update-ca-certificates
+echo "192.168.0.40 harbor.local" | sudo tee -a /etc/hosts
+sudo systemctl restart containerd
+
+# (마스터에서) imagePullSecret 생성
+kubectl -n anotherclass-221 create secret docker-registry harbor-cred \
+  --docker-server=harbor.local \
+  --docker-username=admin \
+  --docker-password='Harbor12345'
+```
+
+Deployment 에 적용:
+
+```yaml
+    spec:
+      imagePullSecrets:
+        - name: harbor-cred
+      containers:
+        - name: api-tester-2214
+          image: harbor.local/anotherclass/api-tester:v1.0.0
+```
+
+> 계정은 admin 대신 **프로젝트 로봇 계정(Robot Account)** 을 쓰세요. Harbor UI 의 `Projects > 프로젝트 > Robot Accounts`.
+
+---
+
+## 9. 운영 명령어
+
+installer 가 `/opt/harbor/docker-compose.yml` 을 만들어 두므로, 이후에는 일반 compose 명령으로 다룹니다.
+
+```bash
+cd /opt/harbor
+
+# 상태 / 로그
+sudo docker compose ps
+sudo docker compose logs -f core
+sudo docker compose logs -f nginx
+
+# 정지 / 기동
+sudo docker compose stop
+sudo docker compose start
+
+# 완전히 내렸다 올리기 (데이터는 /data 에 남음)
+sudo docker compose down
+sudo docker compose up -d
+```
+
+### 설정 변경 (harbor.yml 수정 후)
+
+`harbor.yml` 만 고치면 반영되지 않습니다. `prepare` 로 설정을 다시 생성해야 합니다.
+
+```bash
+cd /opt/harbor
+sudo vi harbor.yml
+sudo docker compose down -v
+sudo ./prepare --with-trivy
+sudo docker compose up -d
+```
+
+### 인증서 갱신
+
+```bash
+# 새 인증서를 /data/cert 에 덮어쓴 뒤
+cd /opt/harbor
+sudo docker compose down -v
+sudo ./prepare --with-trivy
+sudo docker compose up -d
+```
+
+### 부팅 시 자동 시작
+
+installer 가 생성하는 `docker-compose.yml` 의 각 서비스에 `restart: always` 가 들어 있어, Docker 데몬만 활성화돼 있으면 자동으로 올라옵니다.
+
+```bash
+sudo systemctl is-enabled docker    # enabled 확인
+```
+
+### 버전 업그레이드 (예: 2.15.x → 상위 버전)
+
+```bash
+cd /opt/harbor
+sudo docker compose down
+
+# 1) 백업
+sudo cp -r /opt/harbor /opt/harbor-backup-$(date +%F)
+sudo tar czf /backup/harbor-data-$(date +%F).tgz /data/database /data/registry
+
+# 2) 새 installer 내려받기
+cd /opt
+sudo curl -LO https://github.com/goharbor/harbor/releases/download/vX.Y.Z/harbor-offline-installer-vX.Y.Z.tgz
+sudo tar xzvf harbor-offline-installer-vX.Y.Z.tgz -C /opt --one-top-level=harbor-new
+
+# 3) 설정 마이그레이션 (버전 태그는 새 버전으로)
+sudo docker run -it --rm -v /:/hostfs goharbor/prepare:vX.Y.Z migrate \
+  -i /opt/harbor/harbor.yml
+
+# 4) 새 버전으로 설치
+sudo cp /opt/harbor/harbor.yml /opt/harbor-new/harbor.yml
+cd /opt/harbor-new && sudo ./install.sh --with-trivy
+```
+
+### 백업 대상
+
+| 경로 | 내용 |
+|---|---|
+| `/data/database` | PostgreSQL (프로젝트/사용자/권한/태그 메타데이터) |
+| `/data/registry` | 이미지 실데이터 |
+| `/data/redis`, `/data/job_logs` | 캐시/작업로그 |
+| `/data/cert` | 인증서 (분실하면 클라이언트 신뢰 설정 전부 재작업) |
+| `/opt/harbor/harbor.yml` | 설정 |
+
+---
+
+## 10. 트러블슈팅
+
+| 증상 | 원인 / 해결 |
+|---|---|
+| `./install.sh` 가 hostname 관련 에러 | `harbor.yml` 의 `hostname` 이 `localhost`/`127.0.0.1`. 실제 접속 주소로 변경 |
+| `Need to install docker-compose...` | `docker-compose-plugin` 미설치. `docker compose version` 확인 |
+| `--with-notary` / `--with-chartmuseum` 에러 | 제거된 옵션. `--with-trivy` 만 사용 |
+| `harbor-db` 가 계속 재시작 | `/data/database` 권한/잔여 데이터 문제. 재설치 시 `sudo rm -rf /data/database` (데이터 삭제 주의) |
+| `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs nginx` 확인 |
+| 80/443 포트 바인딩 실패 | 다른 웹서버 점유. `sudo ss -tlnp \| grep -E ':80\|:443'` 로 확인 후 정지 |
+| `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락. push 하는 머신마다 필요 |
+| `doesn't contain any IP SANs` | IP 로 접속 중인데 SAN 에 IP 없음. 2-3 의 `IP.1` 추가 후 재발급 |
+| `unauthorized: unauthorized to access repository` | 프로젝트 없음 또는 권한 없음. UI 에서 프로젝트 생성 |
+| push 시 `413 Request Entity Too Large` | 앞단 리버스 프록시의 body size 제한. `client_max_body_size 0;` 설정 |
+| harbor.yml 을 고쳤는데 반영 안 됨 | `./prepare` 재실행 필요 (9장 "설정 변경") |
+| 디스크가 꽉 참 | UI 의 `Administration > Garbage Collection` 실행 + 프로젝트 보존 정책(Tag Retention) 설정 |
+
+### 로그 위치
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml logs --tail=200
+sudo ls /var/log/harbor/          # 컴포넌트별 로그 파일
+```
+
+---
+
+## 완전 삭제
+
+```bash
+cd /opt/harbor
+sudo docker compose down -v
+sudo rm -rf /data          # 이미지·DB 전부 삭제됨. 주의!
+sudo rm -rf /opt/harbor /var/log/harbor
+```
+
+## 참고
+
+- [Harbor Installation and Configuration](https://goharbor.io/docs/2.15.0/install-config/)
+- [goharbor/harbor 릴리즈](https://github.com/goharbor/harbor/releases)
+- [Harbor 업그레이드 가이드](https://goharbor.io/docs/2.15.0/administration/upgrade/)
