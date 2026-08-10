@@ -1,0 +1,87 @@
+# Harbor Helm Chart values (chart 1.19.x / Harbor 2.15.x)
+# 대상: Ubuntu 24.04 + kubeadm 로 구축한 온프레미스 클러스터
+# 노출 방식: NodePort (Ingress Controller 없이 바로 접속)
+# 문서: harbor/README.md
+
+expose:
+  type: nodePort
+  tls:
+    enabled: true
+    # secret: 미리 만들어 둔 Secret(harbor-tls)의 인증서를 사용
+    #  - auto 로 두면 helm upgrade 할 때마다 인증서가 새로 생성되어
+    #    노드에 등록해 둔 CA가 무효화되므로 실습/운영 모두 secret 권장
+    certSource: secret
+    secret:
+      secretName: harbor-tls
+  nodePort:
+    name: harbor
+    ports:
+      http:
+        port: 80
+        nodePort: 30002
+      https:
+        port: 443
+        nodePort: 30003
+
+# 브라우저/도커 클라이언트가 접속할 주소. 인증서의 CN/SAN 과 반드시 일치해야 한다.
+externalURL: https://harbor.local:30003
+
+# 최초 admin 비밀번호 (설치 후 웹 UI 에서 변경할 것)
+harborAdminPassword: "Harbor12345"
+
+# 반드시 16자리로 교체할 것 (registry 저장 데이터 암호화 키)
+secretKey: "aB3dEf6hIj9lMn2p"
+
+persistence:
+  enabled: true
+  # helm uninstall 후에도 PVC 를 남겨 데이터를 보존
+  resourcePolicy: "keep"
+  persistentVolumeClaim:
+    registry:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 50Gi
+    jobservice:
+      jobLog:
+        storageClass: "local-path"
+        accessMode: ReadWriteOnce
+        size: 2Gi
+    database:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 10Gi
+    redis:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 2Gi
+    trivy:
+      storageClass: "local-path"
+      accessMode: ReadWriteOnce
+      size: 10Gi
+  imageChartStorage:
+    type: filesystem
+    filesystem:
+      rootdirectory: /storage
+
+# 내장 PostgreSQL / Redis 사용 (운영에서는 external 권장)
+database:
+  type: internal
+redis:
+  type: internal
+
+# 이미지 취약점 스캐너. 메모리가 부족한 노드(4GB 미만)라면 false 로 끈다.
+trivy:
+  enabled: true
+  skipUpdate: false
+
+# 실습용 리소스 설정 (단일 노드 기준)
+core:
+  replicas: 1
+portal:
+  replicas: 1
+jobservice:
+  replicas: 1
+registry:
+  replicas: 1
+
+logLevel: info
