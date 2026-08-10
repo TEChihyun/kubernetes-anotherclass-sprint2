@@ -1073,6 +1073,50 @@ trivy:
 - Harbor 기본값은 `security_check: vuln` — secret/misconfiguration 검사 미포함
 - `ignore_unfixed: true` 로 두면 패치가 없는 취약점은 표시되지 않음
 
+### 15-5. 이미지가 아닌 아티팩트(라이브러리·실행파일)는 스캔되지 않습니다
+
+Harbor 2.0 부터 스캐너 어댑터가 선언한 `consumes_mime_types` 로 처리 가능 여부를 판단하는데, Trivy 어댑터는 **컨테이너 이미지 매니페스트만** 선언합니다.
+
+| 아티팩트 | 저장 | 스캔 |
+|---|---|---|
+| 컨테이너 이미지 | O | **O** |
+| OCI image index (멀티아키) | O | O (하위 이미지 결과 합산) |
+| Helm 차트 (OCI) | O | **X** |
+| ORAS 로 올린 일반 파일 (jar, 바이너리, tar) | O | **X** |
+
+ORAS 로 파일을 **보관하는 것은 되지만 스캔 버튼은 동작하지 않습니다.** 대안은 셋입니다.
+
+**① 이미지로 감싸서 push** — Harbor 안에서 결과를 보고 싶을 때
+
+```dockerfile
+FROM alpine:3.20
+COPY libs/ /opt/libs/
+```
+
+```bash
+docker build -t ${HARBOR_DOMAIN}/security/libs-audit:2026-08 .
+docker push ${HARBOR_DOMAIN}/security/libs-audit:2026-08
+# UI 에서 SCAN
+```
+
+Trivy 가 이미지 내부의 jar/war, Go 바이너리, .NET, node_modules, 각종 lock 파일을 인식합니다.
+
+**② CI 에서 Trivy CLI 직접 실행** — 본래 이 용도의 서브커맨드가 있습니다
+
+```bash
+trivy fs   ./libs                      # 디렉터리
+trivy repo https://github.com/org/repo # 소스 저장소
+trivy rootfs /path/to/extracted        # 풀어놓은 파일시스템
+trivy sbom  sbom.json                  # SBOM
+
+# 파이프라인 게이트로 쓰기
+trivy fs --exit-code 1 --severity HIGH,CRITICAL .
+```
+
+**③ SBOM 관리** — Harbor 2.11+ 는 이미지에 대해 SBOM 생성(`GENERATE SBOM`)을 지원합니다. 이미지가 아닌 산출물은 CI 에서 SBOM 을 만들어 두고 `trivy sbom` 으로 검사합니다.
+
+> **바이너리 자체의 한계**: 스캐너 종류와 무관하게, 실행파일에서 취약점을 찾으려면 파일 안에 의존성 메타데이터가 남아 있어야 합니다. `.jar`/`.war`(해시 조회), Go 바이너리(모듈 정보 내장), .NET·Node·Python 패키지는 탐지되지만 **일반 C/C++ 실행파일은 사실상 탐지되지 않습니다.** 이 경우 빌드 시점에 SBOM 을 생성해 두는 것 외에는 방법이 마땅치 않습니다.
+
 ---
 
 ## 완전 삭제
