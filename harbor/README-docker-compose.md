@@ -434,6 +434,7 @@ cd /opt/harbor-new && sudo ./install.sh --with-trivy
 | `nginx` 컨테이너가 뜨자마자 종료 | 인증서 경로 오타 또는 키 권한. `docker compose logs proxy` 확인 (컨테이너 이름은 `nginx` 지만 **서비스명은 `proxy`**) |
 | `tls: failed to verify certificate: x509: certificate is valid for A, not B` | 인증서 SAN 이 실제 접속 주소와 다름. 12장 참고 — 서버 인증서를 올바른 CN/SAN 으로 재발급한 뒤 **`./prepare` 재실행**까지 해야 반영됨 |
 | 80/443 포트 바인딩 실패 | 다른 웹서버 점유. `sudo ss -tlnp \| grep -E ':80\|:443'` 로 확인 후 정지 |
+| `connection refused` | TLS 이전 단계, 즉 **포트에 아무것도 리스닝하지 않는 상태**입니다. `docker compose ps` 로 `proxy` 기동 확인. `systemctl restart docker` 직후라면 Harbor 컨테이너가 다시 뜨는 데 1~3분 걸립니다 |
 | `x509: certificate signed by unknown authority` | 7단계 CA 등록 누락, 또는 서버 인증서를 서명한 CA 와 클라이언트가 신뢰하는 CA 가 다름. 아래 "정밀 진단" 참고 |
 | `doesn't contain any IP SANs` | IP 로 접속 중인데 SAN 에 IP 없음. 2-3 의 `IP.1` 추가 후 재발급 |
 | `unauthorized: unauthorized to access repository` | 프로젝트 없음 또는 권한 없음. UI 에서 프로젝트 생성 |
@@ -487,9 +488,17 @@ sudo rm -f /usr/local/share/ca-certificates/harbor-ca.crt
 sudo cp /data/cert/ca.crt /usr/local/share/ca-certificates/harbor-ca.crt
 sudo update-ca-certificates --fresh
 
-sudo systemctl restart docker
 docker login ${HARBOR_HOST} -u admin
 ```
+
+> **`systemctl restart docker` 는 되도록 하지 마세요.**
+> `/etc/docker/certs.d/` 변경은 대개 데몬 재시작 없이 반영됩니다. 반면 Docker 데몬을 재시작하면 그 위에 떠 있는 **Harbor 컨테이너 전체가 함께 내려갔다 올라오고, 완전히 기동될 때까지 1~3분간 `connection refused` 가 납니다.**
+> OS 신뢰 저장소(`update-ca-certificates`)를 바꿔서 굳이 재시작해야 한다면, 아래로 기동을 확인한 뒤 로그인하세요.
+>
+> ```bash
+> sudo docker compose -f /opt/harbor/docker-compose.yml ps    # proxy 가 Up (healthy)
+> sudo ss -tlnp | grep -E ':443|:80'                          # 443 LISTEN 확인
+> ```
 
 > 인증서를 다시 만들 때는 **CA 는 건드리지 말고 서버 인증서만 재발급**하세요(12장). CA 를 새로 만들면 이미 배포한 모든 클라이언트·노드에 다시 배포해야 합니다.
 
