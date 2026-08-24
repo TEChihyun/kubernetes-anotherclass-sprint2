@@ -1,0 +1,4 @@
+# 토큰이 들어가는 로컬 설정 파일
+scancli.json
+__pycache__/
+*.pyc

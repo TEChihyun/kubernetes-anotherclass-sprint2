@@ -1,0 +1,11 @@
+{
+  "url": "https://api.example.com/v1/rpc",
+  "token": "",
+  "auth_header": "Authorization",
+  "auth_scheme": "Bearer",
+  "timeout": 30,
+  "retries": 3,
+  "action_create": "create",
+  "action_get": "get",
+  "action_list": "list"
+}
