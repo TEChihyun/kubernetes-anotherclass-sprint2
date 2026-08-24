@@ -1,6 +1,6 @@
 """stub HTTP 서버를 띄워 scancli 를 실제로 호출하는 테스트.
 
-    python3 -m unittest discover -s tools/scan-cli/tests -t tools/scan-cli
+    python3 tools/scan-cli/tests/test_scancli.py
 """
 
 from __future__ import annotations
@@ -46,10 +46,12 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class ServerTestCase(unittest.TestCase):
+    AUTH = ["--username", "fossid", "--key", "example"]
+
     @classmethod
     def setUpClass(cls):
         cls.server = HTTPServer(("127.0.0.1", 0), _Handler)
-        cls.url = f"http://127.0.0.1:{cls.server.server_port}/api"
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}/api.php"
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
@@ -61,175 +63,358 @@ class ServerTestCase(unittest.TestCase):
     def setUp(self):
         RECEIVED.clear()
         RESPONSES.clear()
+        for name in ("SCAN_CODE", "SCAN_API_URL", "SCAN_API_USERNAME", "SCAN_API_KEY"):
+            os.environ.pop(name, None)
 
-    def run_cli(self, *argv):
+    def run_cli(self, *argv, auth=True):
+        args = list(argv)
+        if auth:
+            args = args + ["--url", self.url] + self.AUTH
         buffer = io.StringIO()
         with redirect_stdout(buffer):
-            code = scancli.main(list(argv))
+            code = scancli.main(args)
         return code, buffer.getvalue()
+
+    def sent(self, index=0):
+        return RECEIVED[index]["envelope"]
 
 
 class TestEnvelope(ServerTestCase):
-    def test_create_sends_group_action_data(self):
-        RESPONSES["create"] = {"data": {"id": "scan-123", "status": "queued"}}
-        code, out = self.run_cli(
-            "scan", "create", "--url", self.url,
-            "--set", "target=https://example.com",
-            "--set", "options.depth=3",
-        )
+    def test_credentials_are_merged_into_data(self):
+        RESPONSES["create"] = {"status": "1", "data": {"scan_code": "sc-1"}}
+        code, _ = self.run_cli("scan", "create", "--scan-code", "sc-1")
         self.assertEqual(code, scancli.EXIT_OK)
-        self.assertIn("scan-123", out)
-
-        envelope = RECEIVED[0]["envelope"]
-        self.assertEqual(envelope["group"], "scans")
-        self.assertEqual(envelope["action"], "create")
         self.assertEqual(
-            envelope["data"],
-            {"target": "https://example.com", "options": {"depth": 3}},
+            self.sent(),
+            {
+                "group": "scans",
+                "action": "create",
+                "data": {"username": "fossid", "key": "example", "scan_code": "sc-1"},
+            },
         )
 
-    def test_auth_header(self):
-        RESPONSES["create"] = {"id": "s1"}
-        self.run_cli("scan", "create", "--url", self.url, "--token", "abc", "--set", "target=x")
-        self.assertEqual(RECEIVED[0]["headers"]["Authorization"], "Bearer abc")
-
-    def test_extra_header(self):
-        RESPONSES["create"] = {"id": "s1"}
-        self.run_cli("scan", "create", "--url", self.url, "--header", "X-Team", "devops", "--set", "target=x")
-        self.assertEqual(RECEIVED[0]["headers"]["X-Team"], "devops")
-
-    def test_data_file_merged_with_set(self):
-        RESPONSES["create"] = {"id": "s1"}
+    def test_extra_data_fields_ride_along(self):
+        RESPONSES["create"] = {"status": "1"}
         self.run_cli(
-            "scan", "create", "--url", self.url,
-            "--data", '{"target": "a", "keep": true}',
-            "--set", "target=b",
+            "scan", "create", "--scan-code", "sc-1",
+            "--set", "scan_name=my scan",
+            "--set", "git_repo_url=https://github.com/example/repo",
+            "--set", "limit=100",
         )
-        self.assertEqual(RECEIVED[0]["envelope"]["data"], {"target": "b", "keep": True})
+        data = self.sent()["data"]
+        self.assertEqual(data["scan_name"], "my scan")
+        self.assertEqual(data["limit"], 100)
+        self.assertEqual(data["username"], "fossid")
 
-    def test_dry_run_sends_nothing(self):
-        code, _ = self.run_cli("scan", "create", "--url", self.url, "--dry-run", "--set", "target=x")
+    def test_user_data_cannot_be_clobbered_by_credentials(self):
+        # 자격증명이 먼저 깔리고 사용자 data 가 위에 덮인다.
+        RESPONSES["create"] = {"status": "1"}
+        self.run_cli("scan", "create", "--scan-code", "sc-1", "--set", "username=override")
+        self.assertEqual(self.sent()["data"]["username"], "override")
+
+    def test_key_file(self):
+        path = os.path.join(os.path.dirname(__file__), "_key.tmp")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("secret-from-file\n")
+        try:
+            RESPONSES["create"] = {"status": "1"}
+            self.run_cli(
+                "scan", "create", "--scan-code", "sc-1",
+                "--url", self.url, "--username", "fossid", "--key-file", path,
+                auth=False,
+            )
+        finally:
+            os.remove(path)
+        self.assertEqual(self.sent()["data"]["key"], "secret-from-file")
+
+    def test_missing_credentials_is_reported(self):
+        code, _ = self.run_cli("scan", "create", "--scan-code", "sc-1", "--url", self.url, auth=False)
+        self.assertEqual(code, scancli.EXIT_ERROR)
+        self.assertEqual(RECEIVED, [])
+
+    def test_env_credentials(self):
+        os.environ["SCAN_API_URL"] = self.url
+        os.environ["SCAN_API_USERNAME"] = "fossid"
+        os.environ["SCAN_API_KEY"] = "env-key"
+        RESPONSES["create"] = {"status": "1"}
+        self.run_cli("scan", "create", "--scan-code", "sc-1", auth=False)
+        self.assertEqual(self.sent()["data"]["key"], "env-key")
+
+    def test_call_passes_arbitrary_action(self):
+        RESPONSES["get_identified_licenses"] = {"status": "1", "data": {}}
+        self.run_cli("scan", "call", "get_identified_licenses", "--scan-code", "sc-1")
+        self.assertEqual(self.sent()["action"], "get_identified_licenses")
+        self.assertEqual(self.sent()["data"]["scan_code"], "sc-1")
+
+    def test_scan_code_field_can_be_renamed(self):
+        RESPONSES["create"] = {"status": "1"}
+        self.run_cli("scan", "create", "--scan-code", "sc-1", "--scan-code-field", "code")
+        self.assertEqual(self.sent()["data"]["code"], "sc-1")
+
+
+class TestScanCodeSources(ServerTestCase):
+    def test_from_env(self):
+        os.environ["SCAN_CODE"] = "sc-env"
+        RESPONSES["create"] = {"status": "1"}
+        self.run_cli("scan", "create")
+        self.assertEqual(self.sent()["data"]["scan_code"], "sc-env")
+
+    def test_from_file(self):
+        path = os.path.join(os.path.dirname(__file__), "_code.tmp")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("  sc-file  \n")
+        try:
+            RESPONSES["create"] = {"status": "1"}
+            self.run_cli("scan", "create", "--scan-code", "@" + path)
+        finally:
+            os.remove(path)
+        self.assertEqual(self.sent()["data"]["scan_code"], "sc-file")
+
+    def test_from_stdin(self):
+        original = sys.stdin
+        sys.stdin = io.StringIO("sc-stdin\n")
+        try:
+            RESPONSES["create"] = {"status": "1"}
+            self.run_cli("scan", "create", "--scan-code", "-")
+        finally:
+            sys.stdin = original
+        self.assertEqual(self.sent()["data"]["scan_code"], "sc-stdin")
+
+    def test_flag_beats_env(self):
+        os.environ["SCAN_CODE"] = "sc-env"
+        RESPONSES["create"] = {"status": "1"}
+        self.run_cli("scan", "create", "--scan-code", "sc-flag")
+        self.assertEqual(self.sent()["data"]["scan_code"], "sc-flag")
+
+    def test_missing_scan_code_is_reported(self):
+        code, _ = self.run_cli("scan", "create")
+        self.assertEqual(code, scancli.EXIT_ERROR)
+        self.assertEqual(RECEIVED, [])
+
+
+class TestSecretMasking(ServerTestCase):
+    def test_dry_run_masks_key_and_sends_nothing(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = scancli.main(
+                ["scan", "create", "--scan-code", "sc-1", "--dry-run", "--url", self.url] + self.AUTH
+            )
         self.assertEqual(code, scancli.EXIT_OK)
         self.assertEqual(RECEIVED, [])
 
-    def test_api_error_is_reported(self):
-        RESPONSES["create"] = {"success": False, "error": {"message": "invalid target"}}
-        code, _ = self.run_cli("scan", "create", "--url", self.url, "--set", "target=x")
+    def test_mask_secrets_helper(self):
+        masked = scancli.mask_secrets(
+            {"username": "fossid", "key": "example", "nested": {"api_key": "x", "path": "/a"}}
+        )
+        self.assertEqual(masked["username"], "fossid")
+        self.assertEqual(masked["key"], "***")
+        self.assertEqual(masked["nested"]["api_key"], "***")
+        self.assertEqual(masked["nested"]["path"], "/a")
+
+
+class TestErrors(ServerTestCase):
+    def test_top_level_status_zero_is_an_error(self):
+        RESPONSES["create"] = {"status": "0", "error": "Scan code already exists"}
+        code, _ = self.run_cli("scan", "create", "--scan-code", "sc-1")
         self.assertEqual(code, scancli.EXIT_ERROR)
 
-    def test_missing_url_is_reported(self):
-        env = os.environ.pop("SCAN_API_URL", None)
-        try:
-            code, _ = self.run_cli("scan", "create", "--set", "target=x")
-        finally:
-            if env is not None:
-                os.environ["SCAN_API_URL"] = env
+    def test_status_one_is_success(self):
+        RESPONSES["create"] = {"status": "1", "data": {}}
+        code, _ = self.run_cli("scan", "create", "--scan-code", "sc-1")
+        self.assertEqual(code, scancli.EXIT_OK)
+
+    def test_message_only_error(self):
+        RESPONSES["create"] = {"status": 0, "message": "invalid key"}
+        code, _ = self.run_cli("scan", "create", "--scan-code", "sc-1")
+        self.assertEqual(code, scancli.EXIT_ERROR)
+
+
+class TestStatusAndRun(ServerTestCase):
+    RESULTS = {
+        "status": "1",
+        "data": {
+            "1": {"path": "/src/a.c", "component": "zlib", "version": "1.2.11",
+                  "license_identifier": "Zlib", "match_type": "file"},
+            "2": {"path": "/src/b.c", "component": "openssl", "version": "1.1.1",
+                  "license_identifier": "Apache-2.0", "match_type": "partial"},
+            "3": {"path": "/src/c.c", "component": "readline", "version": "8.1",
+                  "license_identifier": "GPL-3.0-or-later", "match_type": "file"},
+        },
+    }
+
+    def test_status_reads_inner_status_not_success_flag(self):
+        RESPONSES["check_status"] = {
+            "status": "1",
+            "data": {"status": "RUNNING", "percentage_done": "42", "is_finished": "0"},
+        }
+        _, out = self.run_cli("scan", "status", "--scan-code", "sc-1")
+        self.assertIn("running", out)
+        self.assertIn("42", out)
+        self.assertIn("in-progress", out)
+
+    def test_run_full_lifecycle(self):
+        RESPONSES["create"] = {"status": "1"}
+        RESPONSES["run"] = {"status": "1"}
+        RESPONSES["check_status"] = [
+            {"status": "1", "data": {"status": "RUNNING", "is_finished": "0"}},
+            {"status": "1", "data": {"status": "FINISHED", "is_finished": "1"}},
+        ]
+        RESPONSES["get_results"] = self.RESULTS
+
+        code, out = self.run_cli("scan", "run", "--scan-code", "sc-1", "--interval", "0")
+        self.assertEqual(code, scancli.EXIT_OK)
+        self.assertEqual(
+            [r["envelope"]["action"] for r in RECEIVED],
+            ["create", "run", "check_status", "check_status", "get_results"],
+        )
+        self.assertIn("zlib", out)
+        self.assertIn("총 3건", out)
+
+    def test_run_skip_create(self):
+        RESPONSES["run"] = {"status": "1"}
+        RESPONSES["check_status"] = {"status": "1", "data": {"is_finished": "1", "status": "FINISHED"}}
+        RESPONSES["get_results"] = self.RESULTS
+        self.run_cli("scan", "run", "--scan-code", "sc-1", "--interval", "0", "--skip-create")
+        self.assertEqual([r["envelope"]["action"] for r in RECEIVED][0], "run")
+
+    def test_run_status_type_is_sent(self):
+        RESPONSES["run"] = {"status": "1"}
+        RESPONSES["check_status"] = {"status": "1", "data": {"is_finished": "1"}}
+        RESPONSES["get_results"] = self.RESULTS
+        self.run_cli(
+            "scan", "run", "--scan-code", "sc-1", "--interval", "0",
+            "--skip-create", "--status-type", "SCAN",
+        )
+        status_call = next(r["envelope"] for r in RECEIVED if r["envelope"]["action"] == "check_status")
+        self.assertEqual(status_call["data"]["type"], "SCAN")
+
+    def test_run_fails_on_terminal_failure(self):
+        RESPONSES["create"] = {"status": "1"}
+        RESPONSES["run"] = {"status": "1"}
+        RESPONSES["check_status"] = {"status": "1", "data": {"status": "FAILED"}}
+        code, _ = self.run_cli("scan", "run", "--scan-code", "sc-1", "--interval", "0")
         self.assertEqual(code, scancli.EXIT_ERROR)
 
 
 class TestReport(ServerTestCase):
-    REPORT = {
-        "data": {
-            "id": "scan-1",
-            "status": "completed",
-            "findings": [
-                {"severity": "high", "title": "RCE", "target": "/api/x"},
-                {"severity": "LOW", "name": "Missing header", "path": "/"},
-                {"level": 9.8, "rule": "SQLi", "resource": "/login"},
-            ],
-        }
-    }
+    RESULTS = TestStatusAndRun.RESULTS
 
-    def test_report_table_and_summary(self):
-        RESPONSES["get"] = self.REPORT
-        code, out = self.run_cli("scan", "report", "scan-1", "--url", self.url)
+    def test_id_keyed_map_becomes_rows(self):
+        RESPONSES["get_results"] = self.RESULTS
+        code, out = self.run_cli("scan", "report", "--scan-code", "sc-1")
         self.assertEqual(code, scancli.EXIT_OK)
-        self.assertIn("CRITICAL", out)
-        self.assertIn("SQLi", out)
-        self.assertIn("findings: 3", out)
-        # 심각도 내림차순 정렬
-        self.assertLess(out.index("CRITICAL"), out.index("HIGH"))
-        self.assertLess(out.index("HIGH"), out.index("LOW"))
+        self.assertIn("COMPONENT", out)
+        self.assertIn("GPL-3.0-or-later", out)
+        self.assertIn("총 3건", out)
 
-    def test_report_id_is_sent_in_data(self):
-        RESPONSES["get"] = self.REPORT
-        self.run_cli("scan", "report", "scan-1", "--url", self.url, "--id-field", "scan_id")
-        self.assertEqual(RECEIVED[0]["envelope"]["data"], {"scan_id": "scan-1"})
+    def test_group_by(self):
+        RESPONSES["get_results"] = self.RESULTS
+        _, out = self.run_cli("scan", "report", "--scan-code", "sc-1", "--group-by", "match_type")
+        self.assertIn("MATCH_TYPE", out)
+        self.assertIn("file", out)
+        self.assertIn("TOTAL", out)
+        # file 2건이 partial 1건보다 먼저 나온다.
+        self.assertLess(out.index("file"), out.index("partial"))
 
-    def test_fail_on_threshold(self):
-        RESPONSES["get"] = self.REPORT
-        code, _ = self.run_cli("scan", "report", "scan-1", "--url", self.url, "--fail-on", "high")
-        self.assertEqual(code, scancli.EXIT_THRESHOLD)
-
-        code, _ = self.run_cli("scan", "report", "scan-1", "--url", self.url, "--fail-on", "critical")
-        self.assertEqual(code, scancli.EXIT_THRESHOLD)
-
-    def test_fail_on_not_triggered(self):
-        RESPONSES["get"] = {"data": {"findings": [{"severity": "low", "title": "x"}]}}
-        code, _ = self.run_cli("scan", "report", "scan-1", "--url", self.url, "--fail-on", "high")
-        self.assertEqual(code, scancli.EXIT_OK)
-
-    def test_csv_format(self):
-        RESPONSES["get"] = self.REPORT
-        _, out = self.run_cli("scan", "report", "scan-1", "--url", self.url, "--format", "csv")
-        self.assertIn("severity,title,target,description", out)
-
-    def test_status(self):
-        RESPONSES["get"] = {"data": {"status": "RUNNING"}}
-        _, out = self.run_cli("scan", "status", "scan-1", "--url", self.url)
-        self.assertIn("running", out)
-
-    def test_run_polls_until_complete(self):
-        RESPONSES["create"] = {"data": {"id": "scan-1"}}
-        RESPONSES["get"] = [{"data": {"status": "running"}}, self.REPORT]
-        code, out = self.run_cli(
-            "scan", "run", "--url", self.url, "--set", "target=x",
-            "--interval", "0", "--timeout-wait", "10",
+    def test_explicit_columns(self):
+        RESPONSES["get_results"] = self.RESULTS
+        _, out = self.run_cli(
+            "scan", "report", "--scan-code", "sc-1", "--columns", "component,license_identifier"
         )
-        self.assertEqual(code, scancli.EXIT_OK)
-        self.assertIn("findings: 3", out)
-        # create 1회 + get 2회
-        self.assertEqual([r["envelope"]["action"] for r in RECEIVED], ["create", "get", "get"])
+        self.assertIn("COMPONENT", out)
+        self.assertNotIn("PATH", out)
 
-    def test_run_fails_on_terminal_failure(self):
-        RESPONSES["create"] = {"data": {"id": "scan-1"}}
-        RESPONSES["get"] = {"data": {"status": "failed"}}
-        code, _ = self.run_cli("scan", "run", "--url", self.url, "--set", "target=x", "--interval", "0")
-        self.assertEqual(code, scancli.EXIT_ERROR)
+    def test_csv(self):
+        RESPONSES["get_results"] = self.RESULTS
+        _, out = self.run_cli("scan", "report", "--scan-code", "sc-1", "--format", "csv")
+        self.assertIn("component", out.splitlines()[0])
+
+    def test_fail_if_over(self):
+        RESPONSES["get_results"] = self.RESULTS
+        code, _ = self.run_cli("scan", "report", "--scan-code", "sc-1", "--fail-if-over", "2")
+        self.assertEqual(code, scancli.EXIT_THRESHOLD)
+
+        code, _ = self.run_cli("scan", "report", "--scan-code", "sc-1", "--fail-if-over", "5")
+        self.assertEqual(code, scancli.EXIT_OK)
+
+    def test_fail_on_severity_when_present(self):
+        RESPONSES["get_results"] = {
+            "status": "1",
+            "data": {
+                "1": {"title": "CVE-2021-1", "severity": "high", "component": "zlib"},
+                "2": {"title": "CVE-2021-2", "severity": "low", "component": "zlib"},
+            },
+        }
+        code, out = self.run_cli("scan", "report", "--scan-code", "sc-1", "--fail-on", "high")
+        self.assertEqual(code, scancli.EXIT_THRESHOLD)
+        self.assertIn("high=1", out)
+
+    def test_fail_on_ignored_when_no_severity_field(self):
+        RESPONSES["get_results"] = self.RESULTS
+        code, _ = self.run_cli("scan", "report", "--scan-code", "sc-1", "--fail-on", "high")
+        self.assertEqual(code, scancli.EXIT_OK)
+
+    def test_empty_results(self):
+        RESPONSES["get_results"] = {"status": "1", "data": []}
+        code, out = self.run_cli("scan", "report", "--scan-code", "sc-1")
+        self.assertEqual(code, scancli.EXIT_OK)
+        self.assertIn("결과 없음", out)
 
 
 class TestPureFunctions(unittest.TestCase):
+    def test_extract_rows_from_id_map(self):
+        rows = scancli.extract_rows({"data": {"7": {"path": "/a"}, "8": {"path": "/b"}}})
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["id"] for row in rows}, {"7", "8"})
+
+    def test_extract_rows_from_list(self):
+        rows = scancli.extract_rows({"data": [{"path": "/a"}]})
+        self.assertEqual(rows, [{"path": "/a"}])
+
+    def test_extract_rows_from_named_collection(self):
+        rows = scancli.extract_rows({"data": {"licenses": [{"spdx_id": "MIT"}]}})
+        self.assertEqual(rows, [{"spdx_id": "MIT"}])
+
+    def test_extract_status_ignores_top_level_success_flag(self):
+        payload = {"status": "1", "data": {"status": "RUNNING"}}
+        self.assertEqual(scancli.extract_status(payload), "running")
+
+    def test_is_finished(self):
+        self.assertIs(scancli.is_finished({"data": {"is_finished": "1"}}), True)
+        self.assertIs(scancli.is_finished({"data": {"is_finished": "0"}}), False)
+        self.assertIsNone(scancli.is_finished({"data": {}}))
+
     def test_normalize_severity(self):
         self.assertEqual(scancli.normalize_severity("CRITICAL"), "critical")
         self.assertEqual(scancli.normalize_severity("moderate"), "medium")
         self.assertEqual(scancli.normalize_severity(9.8), "critical")
-        self.assertEqual(scancli.normalize_severity(5), "medium")
+        self.assertEqual(scancli.normalize_severity("7.5"), "high")
         self.assertEqual(scancli.normalize_severity(None), "unknown")
-        self.assertEqual(scancli.normalize_severity("이상한값"), "unknown")
+
+    def test_severity_of_returns_none_without_field(self):
+        self.assertIsNone(scancli.severity_of({"path": "/a"}))
+        self.assertEqual(scancli.severity_of({"severity": "high"}), "high")
+
+    def test_auto_columns_prefers_known_names(self):
+        rows = [{"zzz": 1, "component": "a", "path": "/x", "version": "1"}]
+        columns = scancli.auto_columns(rows)
+        self.assertEqual(columns[:3], ["component", "version", "path"])
+
+    def test_auto_columns_skips_nested_values(self):
+        rows = [{"component": "a", "nested": {"x": 1}}]
+        self.assertNotIn("nested", scancli.auto_columns(rows))
+
+    def test_resolve_scan_code_rejects_blank(self):
+        with self.assertRaises(scancli.CliError):
+            scancli.resolve_scan_code("   ")
 
     def test_coerce(self):
         self.assertIs(scancli._coerce("true"), True)
         self.assertEqual(scancli._coerce("3"), 3)
-        self.assertEqual(scancli._coerce("1.5"), 1.5)
         self.assertEqual(scancli._coerce('["a"]'), ["a"])
-        self.assertEqual(scancli._coerce("a,b"), ["a", "b"])
-        self.assertEqual(scancli._coerce("https://example.com"), "https://example.com")
-
-    def test_unwrap_only_when_unambiguous(self):
-        self.assertEqual(scancli.unwrap({"data": {"id": 1}}), {"id": 1})
-        # data 와 result 가 동시에 있으면 벗기지 않는다.
-        both = {"data": {"id": 1}, "result": {"id": 2}}
-        self.assertEqual(scancli.unwrap(both), both)
-
-    def test_extract_findings_from_bare_list(self):
-        findings = scancli.extract_findings([{"severity": "high", "title": "a"}])
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0].severity, "high")
-
-    def test_assign_path_nested(self):
-        data: dict = {}
-        scancli._assign_path(data, "a.b.c", 1)
-        self.assertEqual(data, {"a": {"b": {"c": 1}}})
+        self.assertEqual(scancli._coerce("scan_code_001"), "scan_code_001")
+        # 쉼표가 든 값은 문자열로 유지된다(경로/라이선스 표현식 보호).
+        self.assertEqual(scancli._coerce("MIT, Apache-2.0"), "MIT, Apache-2.0")
 
 
 if __name__ == "__main__":
